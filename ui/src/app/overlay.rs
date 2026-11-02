@@ -237,6 +237,10 @@ pub(super) enum Verb {
     Delete(String),
     SavePerf(usize),
     ReplaceSample,
+    UseCapture {
+        path: String,
+        context: super::nes_ui::CaptureContext,
+    },
     Unmount,
     /// An existing confirmation operation (`App::confirm`), such as
     /// clear_sample from the Sample root.
@@ -456,7 +460,7 @@ impl App {
                 if matches!(
                     self.files_ui.layers.last(),
                     Some(Layer::Confirm(Confirm {
-                        action: Verb::Run { .. },
+                        action: Verb::Run { .. } | Verb::UseCapture { .. },
                         ..
                     }))
                 ) {
@@ -510,6 +514,7 @@ impl App {
     }
     /// After a load: the main screen, as stock does.
     fn finish_to_main(&mut self) {
+        self.macros_ui.grab = None;
         self.close_overlay();
         self.perf_release();
         self.modal = None;
@@ -1260,12 +1265,25 @@ impl App {
         }
     }
     pub(super) fn load_sample_path(&mut self, path: &str, name: &str) {
+        self.load_sample_target(path, name, None);
+    }
+    pub(super) fn load_sample_target(
+        &mut self,
+        path: &str,
+        name: &str,
+        capture: Option<crate::device::CaptureTarget>,
+    ) {
+        self.comparison = None;
         self.remember_focus_now();
         let (slot, _) = self.destination();
         let result = match &mut self.device {
             Some(d) => {
-                let slot = d.slot();
-                d.load_sample(Path::new(path), slot)
+                if let Some(expected) = capture {
+                    d.load_capture(Path::new(path), &expected)
+                } else {
+                    let slot = d.slot();
+                    d.load_sample(Path::new(path), slot)
+                }
             }
             None => {
                 if self.recording == Some(slot) {
@@ -1286,6 +1304,7 @@ impl App {
         }
     }
     pub(super) fn load_patch_path(&mut self, path: &str, name: &str) {
+        self.comparison = None;
         self.remember_focus_now();
         let (slot, _) = self.destination();
         let result = match &mut self.device {
@@ -1356,6 +1375,7 @@ impl App {
         match c.action {
             Verb::Delete(path) => self.delete_path(&path),
             Verb::ReplaceSample => self.write_save(true),
+            Verb::UseCapture { path, context } => self.run_use_capture(&path, context),
             Verb::SavePerf(slot) => self.queue_save_perf(slot),
             Verb::Unmount => match self.perf_run_op("unmount") {
                 Ok(()) => {
@@ -1392,6 +1412,7 @@ impl App {
             self.run_perf_job(job);
             return;
         }
+        self.comparison = None;
         let result: Result<String, String> = match pending.verb {
             Verb::LoadSlot(index) => {
                 let loaded = match &mut self.device {
@@ -1452,6 +1473,7 @@ impl App {
         }
     }
     fn fill_presets(&mut self, path: &str) -> Result<String, String> {
+        self.comparison = None;
         let names: Vec<String> = self
             .list_folder(path)?
             .into_iter()

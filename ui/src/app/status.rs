@@ -41,8 +41,8 @@ pub(super) const STRIP: Rect = Rect(244, 430, 300, 44);
 pub(super) struct Touch {
     key: Option<(usize, usize, String, String)>,
     values: [f32; BASE_COUNT],
-    lfo_destinations: [Option<usize>; 2],
-    lfo_amounts: [f32; 2],
+    destinations: [Option<usize>; 4],
+    amounts: [f32; 4],
     pub last: Option<(LiveTarget, Instant)>,
 }
 
@@ -135,7 +135,7 @@ impl App {
         self.touch.last = Some((target, Instant::now()));
     }
 
-    /// Follow unnamed base controls, DEST and the selected LFO amounts.
+    /// Follow unnamed base controls, DEST and the selected LFO/CV route amounts.
     /// A preset, part, performance or sample change re-bases without a touch.
     /// Native recall events also reset tracking, even for the same preset.
     pub(super) fn track_touch(&mut self) {
@@ -151,7 +151,12 @@ impl App {
             }
         });
         let values = targets.map(|t| self.target_value(t));
-        let destinations = patch.lfo_destinations;
+        let destinations = [
+            patch.lfo_destinations[0],
+            patch.lfo_destinations[1],
+            patch.cv_destinations[0],
+            patch.cv_destinations[1],
+        ];
         let amounts =
             std::array::from_fn(|lfo| destinations[lfo].map_or(0., |dest| patch.routes[lfo][dest]));
         if same {
@@ -166,9 +171,9 @@ impl App {
             }
             for (lfo, destination) in destinations.iter().copied().enumerate() {
                 if let Some(dest) = destination {
-                    if self.touch.lfo_destinations[lfo].is_some()
-                        && (self.touch.lfo_destinations[lfo] != destination
-                            || differs(self.touch.lfo_amounts[lfo], amounts[lfo]))
+                    if self.touch.destinations[lfo].is_some()
+                        && (self.touch.destinations[lfo] != destination
+                            || differs(self.touch.amounts[lfo], amounts[lfo]))
                     {
                         self.touched(LiveTarget::Route(lfo, dest));
                     }
@@ -184,8 +189,8 @@ impl App {
             ));
         }
         self.touch.values = values;
-        self.touch.lfo_destinations = destinations;
-        self.touch.lfo_amounts = amounts;
+        self.touch.destinations = destinations;
+        self.touch.amounts = amounts;
     }
 
     /// The control the readout and the waveform mark answer: an edit in
@@ -267,6 +272,16 @@ impl App {
             2,
             AMBER,
         );
+    }
+
+    /// MIDI's -1 means None, rather than a signed amount around zero.
+    pub(super) fn target_zero(&self, target: LiveTarget) -> Option<f32> {
+        if matches!(target, LiveTarget::Setting(i) if matches!(self.catalog[i].kind, Kind::Number { unit: "MIDI", .. }))
+        {
+            return None;
+        }
+        let (min, max, _) = self.target_range(target);
+        (min < 0. && max > 0.).then(|| -min / (max - min))
     }
 
     /// The knob position as a fraction of its travel.
@@ -355,29 +370,22 @@ impl App {
     /// Returns true when, in a menu, a readout or notice took the strip's
     /// place because the chips left too little room at the right.
     fn status_bar_in(&mut self, p: &mut Painter, touched: Option<LiveTarget>, menu: bool) -> bool {
+        if !(self.toast_error && self.toast_visible())
+            && (self.draw_performance_strip(p) || self.draw_fader_pickup(p))
+        {
+            return true;
+        }
         p.rect(Rect(0, 424, 800, 56), BACKGROUND);
         p.rect(Rect(0, 424, 800, 1), RULE);
-        if self.get("dsp") != 0. {
-            // Simulated on the desktop, which has no engine to meter.
-            let load = self.device.as_ref().map(|d| d.dsp).unwrap_or(0.43);
-            let color = if load > 0.9 {
-                RED
-            } else if load > 0.8 {
-                AMBER
-            } else {
-                BLUE
-            };
-            p.rect(
-                Rect(0, 424, (800. * load.clamp(0., 1.)).round() as i32, 4),
-                color,
-            );
-        }
         // Identity: preset, patch name, unsaved dot; sample name and length.
         // With several parts the focused row already names the preset and
         // carries the unsaved dot, so only the sample remains here.
         let several = self.main_rows().len() > 1;
         let patch = self.patch();
-        let (name, sample, dirty) = (patch.name.clone(), patch.sample.clone(), patch.dirty);
+        let (mut name, sample, dirty) = (patch.name.clone(), patch.sample.clone(), patch.dirty);
+        if let Some(side) = self.comparison_side() {
+            name = format!("{side}: {name}");
+        }
         if !several {
             let end = p.text_in(
                 Face::Bold,
@@ -432,25 +440,43 @@ impl App {
                 a: Action::Name,
             });
         }
-        // Readout of the touched control.
-        if let (Some(target), false) = (touched, menu) {
-            let (name, value) = self.readout_text(target);
-            p.fit_in(Face::Condensed, 296, 430, 16, 284, &name, INK2);
-            if self.readout_shape(target).is_some() {
-                self.shape_readout(p, target, Rect(296, 446, 284, 28), 28);
-            } else {
-                let end = p.fit_in(Face::Bold, 296, 446, 28, 284, &value, AMBER);
-                let bar = 430.max(end + 14);
-                if 580 - bar >= 40 {
-                    p.rect(Rect(bar, 462, 580 - bar, 4), OUTLINE);
-                    let filled =
-                        ((580 - bar) as f32 * self.readout_fraction(target)).round() as i32;
-                    p.rect(Rect(bar, 462, filled, 4), AMBER);
-                }
-            }
-        }
         // Chips, right to left. Activity marks wait for phui_get_activity.
         let mut right = 784;
+        if self.get("dsp") != 0. {
+            let load = self.device.as_ref().map(|d| d.dsp).unwrap_or(0.43);
+            let load = if load.is_finite() { load.max(0.) } else { 0. };
+            let color = if load > 0.9 {
+                RED
+            } else if load > 0.8 {
+                AMBER
+            } else {
+                BLUE
+            };
+            p.text_in(
+                Face::Bold,
+                684,
+                430,
+                18,
+                &format!("DSP {:.0}%", load * 100.),
+                color,
+            );
+            p.rect(Rect(684, 457, 100, 8), OUTLINE);
+            p.rect(
+                Rect(684, 457, (100. * load.min(1.)).round() as i32, 8),
+                color,
+            );
+            let now = Instant::now();
+            if self.dsp_peak.is_none_or(|(peak, at)| {
+                load >= peak || now.duration_since(at) >= Duration::from_secs(2)
+            }) {
+                self.dsp_peak = Some((load, now));
+            }
+            let peak_x = 684 + (self.dsp_peak.unwrap().0.min(1.) * 98.).round() as i32;
+            p.rect(Rect(peak_x, 455, 2, 12), INK);
+            right = 672;
+        } else {
+            self.dsp_peak = None;
+        }
         let mut chip = |p: &mut Painter, label: &str, color: Color| {
             let width = p.width_in(Face::Bold, label, 14).round() as i32 + 16;
             let r = Rect(right - width, 440, width, 22);
@@ -474,6 +500,41 @@ impl App {
         if self.recording.is_some() {
             chip(p, "Rec", RED);
         }
+        if let Some((name, value, pickup)) = self.pickup_readout() {
+            let width = (right - 300).max(0);
+            p.fit_in(Face::Condensed, 296, 430, 18, width, &name, AMBER);
+            super::pickup::draw_direction(p, pickup, Rect(296, 448, 30, 28));
+            p.fit_in(Face::Bold, 334, 451, 22, (width - 38).max(0), &value, AMBER);
+            return menu; // the pickup readout occupies the menu's live-strip area
+        }
+        // Readout of the touched control.
+        if let (Some(target), false) = (touched, menu) {
+            let width = (right - 300).clamp(0, 284);
+            let (name, value) = self.readout_text(target);
+            p.fit_in(Face::Condensed, 296, 430, 16, width, &name, INK2);
+            if self.readout_shape(target).is_some() {
+                self.shape_readout(p, target, Rect(296, 446, width, 28), 28);
+            } else {
+                let end = p.fit_in(Face::Bold, 296, 446, 28, width, &value, AMBER);
+                let bar = 430.max(end + 14);
+                if 296 + width - bar >= 40 {
+                    let rail = Rect(bar, 462, 296 + width - bar, 4);
+                    if let Some(zero) = self.target_zero(target) {
+                        super::components::draw_signed_fraction(
+                            p,
+                            rail,
+                            self.readout_fraction(target),
+                            zero,
+                            AMBER,
+                        );
+                    } else {
+                        p.rect(rail, OUTLINE);
+                        let filled = (rail.2 as f32 * self.readout_fraction(target)).round() as i32;
+                        p.rect(Rect(bar, 462, filled, 4), AMBER);
+                    }
+                }
+            }
+        }
         if menu {
             // Menus: the readout of a moved knob, else a notice, between the
             // strip and the chips; when the chips leave too little room, in
@@ -486,7 +547,7 @@ impl App {
                 .is_some();
             let middle = shows && width < if shape { 200 } else { 140 };
             if middle {
-                (left, width) = (STRIP.0, STRIP.2);
+                (left, width) = (STRIP.0, STRIP.2.min(right - STRIP.0 - 4));
             }
             if let Some(target) = touched {
                 let (name, value) = self.readout_text(target);

@@ -26,5 +26,8 @@ docker build -t gr1-rust-build:1.90.0 -f tools/device/Dockerfile tools/device
 # Keep build output writable by the host user that packages it.
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/work/device-build/docker-cargo -v "$PWD:/work" -v "$sdl_source:/sdl:ro" gr1-rust-build:1.90.0 sh tools/device/build-sdl.sh > device-build/sdl-build.log 2>&1
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/work/device-build/docker-cargo -v "$PWD:/work" gr1-rust-build:1.90.0 sh tools/device/build-app.sh > device-build/app-build.log 2>&1
+device-build/tools-venv/bin/python tools/device/check-panel.py
+device-build/tools-venv/bin/python tools/device/check-nes.py
 device-build/tools-venv/bin/python tools/device/check-elf.py | tee device-build/elf-check.txt
+device-build/tools-venv/bin/python tools/device/check-elf.py --nes-only | tee device-build/nes-elf-check.txt
 device-build/tools-venv/bin/python tools/device/package.py --sdl-source "$sdl_source"

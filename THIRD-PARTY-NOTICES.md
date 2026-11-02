@@ -8,7 +8,10 @@ Bundled DejaVu Sans Bold and Condensed 2.37 retain the complete Bitstream Vera
 and Arev notices in [ui/fonts/LICENSE-DejaVu.txt](ui/fonts/LICENSE-DejaVu.txt).
 The source also includes photos of the redesigned interface.
 
-Rust crate sources are not bundled. UI downloads include full dependency license
+The earlier neso source is retained under `ui/vendor/neso` for reference and
+rollback and is not compiled into this build. The preceding TetaNES license
+is retained with its historical source reference; it is no longer a dependency.
+Other Rust crate sources are not bundled. UI downloads include full dependency license
 texts in `DEPENDENCY-LICENSES.txt`, alongside the font and SDL licenses.
 Exact resolved versions are in
 [ui/Cargo.lock](ui/Cargo.lock). Retrieve their complete license inventory with:
@@ -16,6 +19,14 @@ Exact resolved versions are in
 ```sh
 cargo metadata --locked --format-version 1 --manifest-path ui/Cargo.toml
 ```
+
+NES emulation uses the separate FCEUmm worker process, pinned to
+[ac0d00a7fc01166f84c7bac01d1084ebfd2b865e](https://github.com/libretro/libretro-fceumm/tree/ac0d00a7fc01166f84c7bac01d1084ebfd2b865e).
+FCEUmm is GPLv2 and is not linked into the Rust synth host. Binary downloads
+include its exact complete upstream source as `nes/fceumm-source.tar.gz`,
+its `nes/COPYING` license, and the helper source as `nes/bridge.c` (MIT).
+The build script documents the archive hash and compiler commands. The built-in
+sound playground is original project code; no third-party ROMs are bundled.
 
 The inventory includes dependencies beyond MIT/Apache-2.0: `sdl2` and
 `sdl2-sys` declare MIT and Zlib licensing; `libloading` uses ISC; `foldhash`

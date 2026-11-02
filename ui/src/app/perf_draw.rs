@@ -625,6 +625,9 @@ impl App {
                 FieldKind::Number { min, max, .. } if max > min => {
                     let frac = |v: f32| (v - min) / (max - min);
                     row.range = Some((frac(g.value), frac(g.original)));
+                    if min < 0. && max > 0. {
+                        row.zero = Some(frac(0.));
+                    }
                 }
                 _ => {}
             }

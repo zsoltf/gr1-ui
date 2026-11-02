@@ -16,10 +16,11 @@ struct Journey {
 }
 impl Journey {
     fn new() -> Self {
-        Self {
-            p: Panel::new(),
-            presses: 0,
-        }
+        let mut p = Panel::new();
+        // Historical Patch journeys measure navigation from the remembered Play
+        // page. Fresh startup now enters Macros; covered separately below.
+        p.app.patch_ui.page = PLAY;
+        Self { p, presses: 0 }
     }
     fn go(&mut self, events: &[(u8, u8)]) {
         self.presses += events.iter().filter(|(action, _)| *action != 5).count();
@@ -160,7 +161,7 @@ fn j4_adds_lfo2_to_size_at_minus_thirty_in_seven_presses() {
 fn j4_costs_five_presses_when_matrix_and_the_row_were_last() {
     let mut j = Journey::new();
     j.go(&[PATCH, ESC]);
-    j.turn(MATRIX as i32);
+    j.turn(MATRIX as i32 - PLAY as i32);
     j.go(&[PRESS]);
     j.turn_to(Item::Row(1));
     j.shift_escape();
@@ -206,19 +207,27 @@ fn escape_goes_to_the_strip_and_a_press_returns_to_the_same_field() {
 }
 
 #[test]
-fn the_same_chord_steps_through_all_nine_pages_and_wraps() {
-    let mut j = Journey::new();
+fn the_same_chord_steps_through_all_patch_pages_and_wraps() {
+    let mut j = Journey {
+        p: Panel::new(),
+        presses: 0,
+    };
     j.go(&[PATCH]);
+    assert_eq!(j.page(), "Macros", "fresh Patch entry starts with Macros");
     let mut seen = vec![j.page()];
     for _ in 0..PAGES.len() {
         j.go(&[PATCH]);
         seen.push(j.page());
     }
-    assert_eq!(&seen[..9], &PAGES[..]);
-    assert_eq!(seen[9], "Play", "after LFO 2 the chord wraps to Play");
+    assert_eq!(&seen[..PAGES.len()], &PAGES[..]);
+    assert_eq!(
+        seen[PAGES.len()],
+        "Macros",
+        "after LFO 2 the chord wraps to Macros"
+    );
     // From the strip the chord steps too, and the strip keeps focus.
     j.go(&[ESC, PATCH]);
-    assert_eq!(j.page(), "Timing");
+    assert_eq!(j.page(), "Play");
     assert!(j.app().patch_ui.on_strip);
 }
 
@@ -263,7 +272,7 @@ fn escape_restores_a_grabbed_choice_and_a_grabbed_number() {
 fn matrix_rows_are_entered_and_cells_carry_their_sign() {
     let mut j = Journey::new();
     j.go(&[PATCH, ESC]);
-    j.turn(MATRIX as i32);
+    j.turn(MATRIX as i32 - PLAY as i32);
     j.go(&[PRESS]);
     // Turning moves across rows; a press enters one.
     j.turn_to(Item::Row(4));
@@ -283,6 +292,11 @@ fn matrix_rows_are_entered_and_cells_carry_their_sign() {
     j.go(&[PRESS]);
     j.turn(60);
     assert!((j.app().patch().routes[4][1] - 0.35).abs() < 1e-4);
+    if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
+        j.p.painter
+            .png(&std::path::PathBuf::from(dir).join("matrix-grab.png"))
+            .unwrap();
+    }
     j.go(&[ESC]);
     assert!((j.app().patch().routes[4][1] + 0.25).abs() < 1e-4);
     assert_eq!(j.app().patch_ui.entered, Some(Item::Row(4)));
@@ -318,7 +332,7 @@ fn a_preset_press_returns_to_the_main_screen_from_any_state() {
     j.go(&[PATCH, ESC, (10, 0)]);
     assert_eq!(j.app().tab, 0);
     j.go(&[PATCH, ESC]);
-    j.turn(MATRIX as i32);
+    j.turn(MATRIX as i32 - PLAY as i32);
     j.go(&[PRESS, PRESS, (6, 0), (10, 0)]);
     assert_eq!(j.app().tab, 0);
     assert_eq!(j.app().patch_ui.entered, None);
@@ -363,7 +377,7 @@ fn keyboard_tuning_learns_a_played_note_only_while_grabbed() {
 fn toggles_flip_and_the_scale_toggles_keys_at_once() {
     let mut j = Journey::new();
     j.go(&[PATCH, ESC]);
-    j.turn(TIMING as i32);
+    j.turn(TIMING as i32 - PLAY as i32);
     j.go(&[PRESS]);
     let clock = j.setting("scan_clock");
     j.turn_to(clock);
@@ -405,7 +419,7 @@ fn every_patch_page_walks_grabs_restores_and_keeps_focus() {
     for page in 0..PAGES.len() {
         let mut j = Journey::new();
         j.go(&[PATCH, ESC]);
-        j.turn(page as i32);
+        j.turn(page as i32 - PLAY as i32);
         j.go(&[PRESS]);
         assert_eq!(j.page(), PAGES[page]);
         let items = j.app().page_items(page);
@@ -462,7 +476,7 @@ fn every_patch_and_modulation_setting_has_one_place_in_the_root() {
         }
     }
     // Effect parameters appear with their type, Tape slew in Tape mode.
-    for i in app.group_settings(3, "Effect") {
+    for i in app.group_settings(patch_root::FX, "Effect") {
         placed.push(i);
     }
     placed.push(app.setting_index("tape_slew"));
@@ -553,6 +567,7 @@ pub(super) fn largest_bright_area(p: &Painter) -> usize {
 #[test]
 fn dark_patch_pages_draw_no_large_bright_fills_and_show_the_strip() {
     let mut j = Journey::new();
+    j.p.app.patch_ui.page = patch_root::MACROS;
     j.p.app.appearance.theme = Theme::Dark;
     j.p.app.appearance.brightness = 100;
     j.p.app.playing = true;
@@ -690,4 +705,115 @@ fn the_sample_root_draws_the_shared_strip_and_page_strip() {
     j.p.app.sample_ui.demo_record_started = Some(Instant::now() - Duration::from_secs(2));
     let view = j.p.app.strip_view(status::STRIP.2 as usize, true);
     assert!(view.wiper.is_some());
+}
+
+#[test]
+fn comparison_keeps_two_editable_versions_and_keeps_the_chosen_sound() {
+    let mut j = Journey::new();
+    j.go(&[PATCH]);
+    let sample = j.app().patch().sample.clone();
+    let routes = j.app().patch().routes;
+    j.turn_to(Item::Compare);
+    j.go(&[PRESS]);
+    assert_eq!(j.app().comparison_side(), Some('B'));
+    assert_eq!(j.app().patch().routes, routes);
+    assert!(!j.app().patch().dirty, "starting does not edit the sound");
+    let pitch = j.setting("pitch");
+    j.turn_to(pitch);
+    j.go(&[PRESS]);
+    j.turn(20);
+    j.go(&[PRESS]);
+    let b = j.app().get("pitch");
+    assert!(b > 0.);
+    j.turn_to(Item::Compare);
+    j.go(&[PRESS]);
+    assert_eq!(j.app().comparison_side(), Some('A'));
+    assert_eq!(j.app().get("pitch"), 0.);
+    assert!(
+        j.app().readout_target().is_none(),
+        "swap is not a pot movement"
+    );
+    j.turn_to(pitch);
+    j.go(&[PRESS]);
+    j.turn(-10);
+    j.go(&[PRESS]);
+    let a = j.app().get("pitch");
+    j.turn_to(Item::Compare);
+    j.go(&[PRESS]);
+    assert_eq!(j.app().get("pitch"), b);
+    j.go(&[PRESS]);
+    assert_eq!(j.app().get("pitch"), a);
+    assert_eq!(j.app().patch().sample, sample);
+    assert!(j.app().patch().dirty);
+    if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
+        j.p.painter
+            .png(&std::path::PathBuf::from(dir).join("compare-a.png"))
+            .unwrap();
+    }
+    j.turn_to(Item::KeepComparison);
+    j.go(&[PRESS]);
+    assert_eq!(j.app().comparison_side(), None);
+    assert_eq!(j.app().get("pitch"), a);
+    assert_eq!(
+        j.active(),
+        Item::Compare,
+        "focus survives the Keep row disappearing"
+    );
+    j.shift_escape();
+    assert_eq!(j.app().tab, 0);
+}
+
+#[test]
+fn comparison_expires_for_material_changes_and_refuses_recording() {
+    for change in 0..7 {
+        let mut p = Panel::new();
+        p.app.compare_patch();
+        assert_eq!(p.app.comparison_side(), Some('B'));
+        match change {
+            0 => p.app.parts[0] = 1,
+            1 => p.app.part = 1,
+            2 => p.app.snapshot = 1,
+            3 => p
+                .app
+                .load_sample_path("/Internal/REEDS_04.wav", "REEDS_04.wav"),
+            4 => p.app.load_patch_path("/Internal/patch.grp", "patch.grp"),
+            5 => p.events(&[(10, 0)]),
+            _ => p.app.recording = Some(0),
+        }
+        p.events(&[]);
+        assert!(p.app.comparison_side().is_none(), "change {change}");
+    }
+    for aux in [false, true] {
+        let mut p = Panel::new();
+        if aux {
+            p.app.aux_recording = true;
+        } else {
+            p.app.recording = Some(0);
+        }
+        let before = p.app.patch().params;
+        p.app.compare_patch();
+        assert!(p.app.comparison_side().is_none());
+        assert_eq!(p.app.patch().params, before);
+        assert!(p.app.toast.contains("Stop recording"));
+    }
+}
+
+#[test]
+fn comparison_saves_the_active_version_and_retains_the_other_until_context_changes() {
+    let mut p = Panel::new();
+    p.app.compare_patch();
+    let pitch = p.app.setting_index("pitch");
+    p.app.set(pitch, 4.);
+    p.events(&[(2, 0), (2, 0)]);
+    let slot = p.app.parts[p.app.part];
+    assert_eq!(p.app.saved[slot].values.get("pitch"), Some(&4.));
+    assert!(!p.app.patch().dirty);
+    assert_eq!(p.app.comparison_side(), Some('B'));
+    p.app.compare_patch();
+    assert_eq!(p.app.comparison_side(), Some('A'));
+    assert_eq!(p.app.get("pitch"), 0.);
+    assert!(p.app.patch().dirty);
+    p.app.compare_patch();
+    assert_eq!(p.app.get("pitch"), 4.);
+    assert_eq!(p.app.saved[slot].values.get("pitch"), Some(&4.));
 }

@@ -1,4 +1,4 @@
-//! The Patch root of the redesign : nine pages
+//! The Patch root of the redesign : patch pages
 //! under one page strip, the field grammar and the live strip's switches.
 //! The engine owns every value; a grabbed number is applied live through the
 //! existing device operations, a choice only on Select. Focus memory per page
@@ -9,14 +9,15 @@ use super::*;
 use crate::device::native::PanelEvent;
 
 pub(super) use catalog::PATCH_PAGES as PAGES;
-pub(super) const PLAY: usize = 0;
-pub(super) const TIMING: usize = 1;
-pub(super) const SHAPE: usize = 2;
-pub(super) const FX: usize = 3;
-pub(super) const VOICES: usize = 4;
-pub(super) const KEYS: usize = 5;
-pub(super) const MATRIX: usize = 6;
-pub(super) const LFO1: usize = 7;
+pub(super) const MACROS: usize = 0;
+pub(super) const PLAY: usize = 1;
+pub(super) const TIMING: usize = 2;
+pub(super) const SHAPE: usize = 3;
+pub(super) const FX: usize = 4;
+pub(super) const VOICES: usize = 5;
+pub(super) const KEYS: usize = 6;
+pub(super) const MATRIX: usize = 7;
+pub(super) const LFO1: usize = 8;
 
 /// One focusable thing on a Patch page, by identity .
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -35,6 +36,9 @@ pub(super) enum Item {
     Cell(usize, usize),
     /// The LFO page's AUX shape Record/Stop.
     Aux,
+    Compare,
+    KeepComparison,
+    MacroField(usize),
 }
 
 /// Patch-root behavior that depends on instrument checks not yet observed.
@@ -60,7 +64,7 @@ pub(super) struct PatchRoot {
     pub on_strip: bool,
     /// Focus per page, by identity, with its position for the nearest
     /// neighbor when the item is gone (3.5.3).
-    focus: [Option<(Item, usize)>; 9],
+    focus: [Option<(Item, usize)>; PAGES.len()],
     /// The matrix row or the scale entered with a press.
     pub entered: Option<Item>,
     /// Focus inside each container: a row's cell, the scale's key.
@@ -149,11 +153,17 @@ impl App {
                     "tape_slew"
                 };
                 let hide = self.setting_index(hide);
-                settings(&["Playback", "Grains"])
+                let mut items: Vec<Item> = settings(&["Playback", "Grains"])
                     .into_iter()
                     .filter(|i| *i != Item::Setting(hide))
-                    .collect()
+                    .collect();
+                items.push(Item::Compare);
+                if self.comparison_side().is_some() {
+                    items.push(Item::KeepComparison);
+                }
+                items
             }
+            MACROS => (0..12).map(Item::MacroField).collect(),
             TIMING => settings(&["Grains", "Scan"]),
             SHAPE => {
                 let mut v = settings(&["Amplitude", "Grain window"]);
@@ -204,6 +214,7 @@ impl App {
         let items = self.page_items(page);
         match self.patch_ui.focus[page] {
             Some((item, _)) if items.contains(&item) => item,
+            Some((Item::KeepComparison, _)) => Item::Compare,
             Some((_, at)) => items[at.min(items.len() - 1)],
             None => items[0],
         }
@@ -212,6 +223,9 @@ impl App {
     /// The item the next press acts on: inside an entered container, else
     /// the page's focus.
     pub(super) fn patch_active(&self) -> Item {
+        if self.patch_ui.page == MACROS {
+            return Item::MacroField(self.macros_ui.focus);
+        }
         if let Some(container) = self.patch_ui.entered {
             let items = self.inner_items(container);
             let remembered = self.patch_ui.inner.get(&container).copied();
@@ -234,6 +248,13 @@ impl App {
 
     /// The grabbed item, if any: a choice being turned or a number changing.
     pub(super) fn patch_grabbed(&self) -> Option<Item> {
+        if self.patch_ui.page == MACROS {
+            return self
+                .macros_ui
+                .grab
+                .as_ref()
+                .map(|_| Item::MacroField(self.macros_ui.focus));
+        }
         if let Some((i, _)) = self.patch_ui.choice {
             return Some(Item::Setting(i));
         }
@@ -244,6 +265,14 @@ impl App {
 
     /// Interface context for the panel trace.
     pub(super) fn patch_context(&self) -> String {
+        if self.patch_ui.page == MACROS && !self.patch_ui.on_strip {
+            return format!(
+                "patch:Macros:{:?}:{}:{}",
+                self.macros_ui.view,
+                self.macros_ui.focus,
+                self.macros_ui.grab.is_some()
+            );
+        }
         let at = if self.patch_ui.on_strip {
             "strip".to_string()
         } else {
@@ -313,6 +342,10 @@ impl App {
     }
 
     pub(super) fn patch_turn(&mut self, delta: i32) {
+        if self.patch_ui.page == MACROS && !self.patch_ui.on_strip {
+            self.macros_turn(delta);
+            return;
+        }
         if delta == 0 {
             return;
         }
@@ -351,6 +384,10 @@ impl App {
     }
 
     pub(super) fn patch_press(&mut self) {
+        if self.patch_ui.page == MACROS && !self.patch_ui.on_strip {
+            self.macros_press();
+            return;
+        }
         if self.patch_ui.on_strip {
             self.patch_ui.on_strip = false;
             return;
@@ -372,6 +409,9 @@ impl App {
             Item::Row(_) | Item::Scale => self.patch_ui.entered = Some(item),
             Item::Key(n) => self.toggle_scale_key(n),
             Item::Aux => self.operation("aux"),
+            Item::Compare => self.compare_patch(),
+            Item::KeepComparison => self.keep_comparison(),
+            Item::MacroField(_) => {}
             Item::GrainSize | Item::Cell(..) => {
                 if let Some(target) = self.item_target(item) {
                     self.start_live(target);
@@ -381,6 +421,10 @@ impl App {
     }
 
     fn patch_escape(&mut self) {
+        if self.patch_ui.page == MACROS && !self.patch_ui.on_strip {
+            self.macros_escape();
+            return;
+        }
         if self.patch_grabbed().is_some() || self.live.is_some() {
             self.patch_restore();
         } else if self.patch_ui.entered.is_some() {
@@ -394,6 +438,9 @@ impl App {
 
     /// Select keeps the grab: a choice applies now; a number already did.
     pub(super) fn patch_keep(&mut self) {
+        if self.patch_ui.page == MACROS {
+            self.macros_keep();
+        }
         if let Some((i, value)) = self.patch_ui.choice.take() {
             if self.value(&self.catalog[i]) != value {
                 self.set(i, value);
@@ -406,6 +453,9 @@ impl App {
 
     /// Escape restores the value from the moment of the grab.
     fn patch_restore(&mut self) {
+        if self.patch_ui.page == MACROS {
+            self.macros_restore();
+        }
         self.patch_ui.choice = None;
         if let Some(edit) = self.live {
             self.write_live(edit.original);
@@ -418,6 +468,10 @@ impl App {
 
     /// The Position slider sets a grabbed value; otherwise it is the engine's.
     fn patch_slider(&mut self, value: u8) {
+        if self.patch_ui.page == MACROS {
+            self.macros_slider(value);
+            return;
+        }
         let fraction = value as f32 / 255.;
         if let Some((i, _)) = self.patch_ui.choice {
             if let Kind::Choice(options) = &self.catalog[i].kind {
@@ -472,6 +526,11 @@ impl App {
     pub(super) fn click_patch_item(&mut self, item: Item) {
         self.patch_keep();
         self.patch_ui.on_strip = false;
+        if let Item::MacroField(field) = item {
+            self.macros_ui.focus = field;
+            self.macros_press();
+            return;
+        }
         match item {
             Item::Cell(r, _) => {
                 self.patch_ui.entered = Some(Item::Row(r));

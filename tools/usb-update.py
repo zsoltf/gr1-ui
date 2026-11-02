@@ -37,7 +37,9 @@ exec ./gr1-ui/run-device.sh --data-root /media/internal
 '''
 
 RUNTIME = (
-    'gr1-ui', 'run-device.sh', 'lib/libSDL2-2.0.so.0', 'lib/libgr.so.1.0.1',
+    'gr1-ui', 'gr1-nes-worker', 'lib/fceumm_libretro.so',
+    'nes/fceumm-source.tar.gz', 'nes/bridge.c', 'nes/COPYING',
+    'run-device.sh', 'lib/libSDL2-2.0.so.0', 'lib/libgr.so.1.0.1',
     'fonts/DejaVuSans.ttf', 'fonts/DejaVuSans-Bold.ttf', 'fonts/DejaVuSansCondensed.ttf',
     'FONT-LICENSE.txt', 'FONT-LICENSE-DejaVu-2.37.txt', 'SDL-LICENSE.txt',
     'LICENSE', 'COPYRIGHT', 'THIRD-PARTY-NOTICES.md', 'DEPENDENCY-LICENSES.txt',

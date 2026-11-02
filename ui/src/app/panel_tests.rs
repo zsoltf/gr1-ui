@@ -144,7 +144,7 @@ fn first_encoder_report_after_restart_does_not_jump_the_menu() {
     // A fresh native engine subtracts zero and emits +76 on the first turn.
     let mut p = Panel::cold();
     p.events(&[(13, 0), (5, 76)]);
-    let items = p.app.page_items(patch_root::PLAY);
+    let items = p.app.page_items(p.app.patch_ui.page);
     assert_eq!(p.app.patch_active(), items[0]);
     p.events(&[(5, 1)]);
     assert_eq!(p.app.patch_active(), items[1]);
@@ -167,7 +167,8 @@ fn encoder_synchronization_on_sound_does_not_swallow_later_menu_turns() {
 #[test]
 fn panel_batch_can_grab_keep_choose_continue_and_return_to_the_strip() {
     let mut p = Panel::new();
-    // A complete open/turn/grab/turn/keep sequence in one native poll batch.
+    p.app.patch_ui.page = patch_root::PLAY; // Resume the page this journey edits.
+                                            // A complete open/turn/grab/turn/keep sequence in one native poll batch.
     p.events(&[(13, 0), (5, 2), (7, 0), (5, 1), (7, 0)]);
     assert_eq!(p.app.get("patch_volume"), 81.);
     assert!(p.app.live.is_none());
@@ -536,5 +537,37 @@ fn u2_layout_completion_keeps_save_name_and_confirmation_transitions() {
         settled(&mut p);
         assert!(!p.app.overlay_active());
         assert_eq!(p.app.tab, 0);
+    }
+}
+
+#[test]
+fn cv_destination_and_amount_feedback_preserves_other_routes_and_rebases_on_recall() {
+    for menu in [false, true] {
+        let mut p = Panel::new();
+        if menu {
+            p.events(&[(13, 0)]);
+        }
+        for cv in 0..2 {
+            let source = cv + 2;
+            p.app.patch_mut().routes[source][0] = 0.7;
+            p.app.patch_mut().cv_destinations[cv] = Some(7);
+            p.events(&[(16, 1)]);
+            assert_eq!(p.app.readout_target(), Some(LiveTarget::Route(source, 7)));
+            assert_eq!(p.app.patch().routes[source][7], 0.);
+            p.app.patch_mut().routes[source][7] = -0.3;
+            p.events(&[(16, 1)]);
+            assert_eq!(p.app.readout_target(), Some(LiveTarget::Route(source, 7)));
+            assert_eq!(p.app.patch().routes[source][0], 0.7);
+            let last = p.app.touch.last;
+            p.events(&[(16, 1)]);
+            assert_eq!(p.app.touch.last, last);
+            if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
+                p.painter
+                    .png(&std::path::PathBuf::from(dir).join(format!("cv{cv}-{menu}.png")))
+                    .unwrap();
+            }
+            p.events(&[(10, 0), (16, 1)]);
+            assert!(p.app.readout_target().is_none());
+        }
     }
 }

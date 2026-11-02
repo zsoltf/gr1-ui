@@ -534,7 +534,7 @@ pub(super) fn draw_page_strip(
             );
             p.rect(Rect(x, 40, widths[i], 3), BLUE);
         } else {
-            p.text_in(Face::Condensed, x, 12, 17, name, INK2);
+            p.text_in(Face::Condensed, x, 12, 17, name, INK);
         }
         boxes.push(r);
         x += widths[i] + gap;
@@ -566,6 +566,8 @@ pub(super) struct Field<'a> {
     pub keycaps: &'a [&'a str],
     /// A grabbed number: (value, restore value) as fractions of the range.
     pub range: Option<(f32, f32)>,
+    /// Zero position within a signed numeric range; None for ordinary levels.
+    pub zero: Option<f32>,
     /// A grabbed choice: (option count, the option shown).
     pub dots: Option<(usize, usize)>,
 }
@@ -579,16 +581,48 @@ impl Field<'_> {
             on: false,
             keycaps: &[],
             range: None,
+            zero: None,
             dots: None,
         }
     }
+}
+
+/// Signed offset: empty at zero, extending left/right from a fixed center.
+pub(super) fn draw_bipolar(p: &mut Painter, rail: Rect, value: f32, color: Color) {
+    draw_signed_fraction(p, rail, (value.clamp(-1., 1.) + 1.) / 2., 0.5, color);
+}
+
+pub(super) fn draw_signed_fraction(
+    p: &mut Painter,
+    rail: Rect,
+    value: f32,
+    zero: f32,
+    color: Color,
+) {
+    let at_fraction = |v: f32| rail.0 + (v.clamp(0., 1.) * (rail.2 - 1) as f32).round() as i32;
+    let center = at_fraction(zero);
+    let at = at_fraction(value);
+    p.rect(rail, OUTLINE);
+    if at != center {
+        p.rect(
+            Rect(at.min(center), rail.1, (at - center).abs(), rail.3),
+            color,
+        );
+    }
+    p.rect(Rect(center - 1, rail.1 - 3, 2, rail.3 + 6), INK);
+    p.rect(Rect(at - 1, rail.1 - 2, 3, rail.3 + 4), color);
+    // End marks sit outside the rail, clear of the value text above it.
+    let y = rail.1 + rail.3 / 2;
+    p.rect(Rect(rail.0 - 8, y, 5, 1), INK2);
+    p.rect(Rect(rail.0 + rail.2 + 3, y, 5, 1), INK2);
+    p.rect(Rect(rail.0 + rail.2 + 5, y - 2, 1, 5), INK2);
 }
 
 /// Draw a field row in `r` (its height is the row's, usually 40).
 pub(super) fn draw_field(p: &mut Painter, r: Rect, f: &Field) {
     let (row_bg, bar) = match f.state {
         FieldState::Normal => (None, None),
-        FieldState::Focused => (Some(RAISED), Some(BLUE)),
+        FieldState::Focused => (Some(BLUE_WASH), Some(BLUE)),
         FieldState::Grabbed => (Some(AMBER_WASH), Some(AMBER)),
     };
     if let Some(bg) = row_bg {
@@ -598,7 +632,7 @@ pub(super) fn draw_field(p: &mut Painter, r: Rect, f: &Field) {
         p.rect(Rect(r.0, r.1, 3, r.3), bar);
     }
     let text_y = r.1 + (r.3 - 24) / 2;
-    let label_color = if f.dim { INK3 } else { INK2 };
+    let label_color = if f.dim { INK3 } else { INK };
     let mut x = p.fit_in(
         Face::Condensed,
         r.0 + 14,
@@ -636,11 +670,15 @@ pub(super) fn draw_field(p: &mut Painter, r: Rect, f: &Field) {
         if let Some((value, restore)) = f.range {
             let (x0, w) = (r.0 + 14, r.2 - 28);
             let y = r.1 + r.3 - 4;
-            p.rect(Rect(x0, y, w, 2), OUTLINE);
-            p.rect(
-                Rect(x0, y, (w as f32 * value.clamp(0., 1.)).round() as i32, 2),
-                AMBER,
-            );
+            if let Some(zero) = f.zero {
+                draw_signed_fraction(p, Rect(x0, y, w, 2), value, zero, AMBER);
+            } else {
+                p.rect(Rect(x0, y, w, 2), OUTLINE);
+                p.rect(
+                    Rect(x0, y, (w as f32 * value.clamp(0., 1.)).round() as i32, 2),
+                    AMBER,
+                );
+            }
             let tick = x0 + (w as f32 * restore.clamp(0., 1.)).round() as i32;
             p.rect(Rect(tick - 1, y - 4, 2, 8), INK2);
         }
@@ -658,7 +696,7 @@ pub(super) fn draw_field(p: &mut Painter, r: Rect, f: &Field) {
 
 /// A group's title above its fields.
 pub(super) fn group_title(p: &mut Painter, x: i32, y: i32, title: &str) {
-    p.text_in(Face::Condensed, x + 14, y, 16, title, INK2);
+    p.text_in(Face::Bold, x + 14, y, 18, title, INK);
 }
 
 /// The live strip's content : the focused part's

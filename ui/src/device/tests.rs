@@ -1,5 +1,5 @@
-//! Local regression checks. None loads or substitutes for the native engine.
-use super::{abi, bindings, native, storage::*};
+//! Local checks never load the engine; capture identity/loader closures are substituted.
+use super::{abi, bindings, load_capture_with, native, storage::*, CaptureTarget};
 use std::{fs, path::PathBuf};
 
 #[test]
@@ -408,4 +408,80 @@ fn sample_replacement_checks_trashes_and_writes_the_same_wav_target() {
         );
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn comparison_variants_keep_sample_identity_and_recording_controls_current() {
+    let mut a = Document::defaults("patch").ipc().unwrap();
+    a.cutoff = 440.;
+    a.mod_matrix[1] = -0.4;
+    a.aux_len = 1;
+    a.aux_buf[0] = 0.7;
+    let mut current = a;
+    current.cutoff = 880.;
+    current.name[0] = b'B';
+    current.sample[0] = b'X';
+    current.sampling_enabled = 1;
+    current.rec_level = 1.5;
+    current.loopingrec = 1;
+    current.startmode = 2;
+    current.direct_shift = 1;
+    current.encoder_invert = 1;
+    let next = super::comparison::variant_for_current_sample(a, &current);
+    assert_eq!(next.cutoff, 440.);
+    assert_eq!(next.mod_matrix[1], -0.4);
+    assert_eq!(next.aux_buf[0], 0.7);
+    assert_eq!(next.sample, current.sample);
+    assert_eq!(next.name, current.name);
+    assert_eq!(next.sampling_enabled, current.sampling_enabled);
+    assert_eq!(next.rec_level, current.rec_level);
+    assert_eq!(next.loopingrec, current.loopingrec);
+    assert_eq!(next.startmode, current.startmode);
+    assert_eq!(next.direct_shift, current.direct_shift);
+    assert_eq!(next.encoder_invert, current.encoder_invert);
+}
+
+#[test]
+fn capture_loading_refreshes_native_identity_before_any_loader_call() {
+    let expected: CaptureTarget = (1, 0, 0, 3, "original.wav".into());
+    for field in 0..5 {
+        let mut native = expected.clone(); // UI poll captured expected earlier.
+        match field {
+            0 => native.0 += 1,
+            1 => native.1 += 1,
+            2 => native.2 += 1,
+            3 => native.3 += 1,
+            _ => native.4 = "another.wav".into(),
+        }
+        let loads = std::cell::Cell::new(0);
+        let result = load_capture_with(
+            &mut native,
+            &expected,
+            |host| Ok(host.clone()),
+            |_, _| {
+                loads.set(loads.get() + 1);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            loads.get(),
+            0,
+            "a native change after the UI poll must not load"
+        );
+    }
+    let mut native = expected.clone();
+    let loads = std::cell::Cell::new(0);
+    load_capture_with(
+        &mut native,
+        &expected,
+        |host| Ok(host.clone()),
+        |_, slot| {
+            assert_eq!(slot, 3);
+            loads.set(loads.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(loads.get(), 1);
 }

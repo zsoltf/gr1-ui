@@ -344,8 +344,8 @@ pub fn catalog() -> Vec<Setting> {
 }
 
 /// The Patch root's pages .
-pub const PATCH_PAGES: [&str; 9] = [
-    "Play", "Timing", "Shape", "FX", "Voices", "Keys", "Matrix", "LFO 1", "LFO 2",
+pub const PATCH_PAGES: [&str; 10] = [
+    "Macros", "Play", "Timing", "Shape", "FX", "Voices", "Keys", "Matrix", "LFO 1", "LFO 2",
 ];
 
 /// Where the Patch root shows each patch and modulation setting , in focus order within each group: id, page, group and the

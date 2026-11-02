@@ -1,6 +1,7 @@
 //! Draws the panel interface from shared components.
 use super::components::{self, draw_field, group_title, Field, FieldState};
 use super::patch_root::*;
+use super::performance::signed_percent;
 use super::*;
 use crate::device::display::lfo_window;
 
@@ -131,7 +132,12 @@ impl App {
                 if state == FieldState::Grabbed {
                     match &s.kind {
                         Kind::Choice(options) => f.dots = Some((options.len(), value as usize)),
-                        Kind::Number { .. } => f.range = grab_range(LiveTarget::Setting(i), value),
+                        Kind::Number { min, max, unit, .. } => {
+                            f.range = grab_range(LiveTarget::Setting(i), value);
+                            if *min < 0. && *max > 0. && *unit != "MIDI" {
+                                f.zero = Some(-min / (max - min));
+                            }
+                        }
                         Kind::Toggle => {}
                     }
                 }
@@ -154,6 +160,20 @@ impl App {
                 );
                 f.state = state;
                 f.on = true;
+                f
+            }
+            Item::Compare | Item::KeepComparison => {
+                let side = self.comparison_side();
+                let mut f = Field::plain(
+                    if item == Item::Compare {
+                        "Compare A/B"
+                    } else {
+                        "Keep current"
+                    },
+                    side.map(|s| s.to_string())
+                        .unwrap_or_else(|| "Start".into()),
+                );
+                f.state = state;
                 f
             }
             _ => Field::plain("", String::new()),
@@ -205,15 +225,19 @@ impl App {
                 a: Action::PatchPage(i),
             });
         }
-        match page {
-            PLAY => self.draw_play(p),
-            TIMING => self.draw_timing(p),
-            SHAPE => self.draw_shape(p),
-            FX => self.draw_fx(p),
-            VOICES => self.draw_voices(p),
-            KEYS => self.draw_keys(p),
-            MATRIX => self.draw_matrix(p),
-            _ => self.draw_lfo(p, page - LFO1),
+        if page == MACROS {
+            self.draw_macros(p);
+        } else {
+            match page {
+                PLAY => self.draw_play(p),
+                TIMING => self.draw_timing(p),
+                SHAPE => self.draw_shape(p),
+                FX => self.draw_fx(p),
+                VOICES => self.draw_voices(p),
+                KEYS => self.draw_keys(p),
+                MATRIX => self.draw_matrix(p),
+                _ => self.draw_lfo(p, page - LFO1),
+            }
         }
         let grabbed = self.patch_ui.drawn.1.is_some();
         self.menu_status_bar(p, grabbed);
@@ -235,12 +259,17 @@ impl App {
         let playback: Vec<Item> = items
             .iter()
             .copied()
-            .filter(|i| !grains.contains(i))
+            .filter(|i| !grains.contains(i) && !matches!(i, Item::Compare | Item::KeepComparison))
             .collect();
         group_title(p, LEFT, 52, "Playback");
         group_title(p, RIGHT, 52, "Grains");
         let mut rows = column(&playback, LEFT, 78, HALF, PITCH, ROW_H);
         rows.extend(column(&grains, RIGHT, 78, HALF, PITCH, ROW_H));
+        group_title(p, LEFT, 282, "Comparison");
+        rows.push((Item::Compare, Rect(LEFT, 310, HALF, ROW_H)));
+        if self.comparison_side().is_some() {
+            rows.push((Item::KeepComparison, Rect(RIGHT, 310, HALF, ROW_H)));
+        }
         self.draw_fields(p, &rows);
     }
 
@@ -598,8 +627,8 @@ impl App {
         const NAMES: i32 = 16;
         const CELL_X: i32 = 120;
         const CELL_PITCH: i32 = 60;
-        const ROW_Y: i32 = 80;
-        const ROW_PITCH: i32 = 28;
+        const ROW_Y: i32 = 110;
+        const ROW_PITCH: i32 = 25;
         let active = (!self.patch_ui.on_strip).then(|| self.patch_active());
         let entered = match self.patch_ui.entered {
             Some(Item::Row(r)) => Some(r),
@@ -610,6 +639,33 @@ impl App {
             Some(Item::Cell(_, c)) => Some(c),
             _ => None,
         };
+        if let Some(Item::Cell(r, c)) = active {
+            let text = format!(
+                "{} > {}  {}",
+                catalog::SOURCES[r],
+                catalog::DESTINATIONS[c],
+                signed_percent(self.patch().routes[r][c])
+            );
+            p.fit_in(
+                Face::Bold,
+                16,
+                50,
+                26,
+                510,
+                &text,
+                if grabbed.is_some() { AMBER } else { BLUE },
+            );
+        } else {
+            p.text_in(Face::Bold, 16, 52, 22, "Modulation routes", INK);
+        }
+        p.text_right(
+            Face::Condensed,
+            784,
+            54,
+            18,
+            self.routing_mode_label(),
+            INK2,
+        );
         for (c, name) in catalog::DESTINATION_SHORT.iter().enumerate() {
             let face = if column_lit == Some(c) {
                 Face::Bold
@@ -619,7 +675,7 @@ impl App {
             let w = p.width_in(face, name, 18).round() as i32;
             let x = CELL_X + c as i32 * CELL_PITCH + 28 - w / 2;
             let color = if column_lit == Some(c) { INK } else { INK2 };
-            p.text_in(face, x, 52, 18, name, color);
+            p.text_in(face, x, 84, 18, name, color);
         }
         for (r, source) in catalog::SOURCES.iter().enumerate() {
             let y = ROW_Y + r as i32 * ROW_PITCH;
@@ -698,19 +754,14 @@ impl App {
         if percent > 0. {
             text.insert(0, '+');
         }
-        if grabbed {
-            text.push('%');
-        }
-        let (face, size) = if grabbed {
-            (Face::Bold, 16)
-        } else {
-            (Face::Regular, 18)
-        };
+        // The full readout above the grid carries the percent unit. Keeping
+        // it out of cells leaves +100 and -100 readable at the same size.
+        let (face, size) = (Face::Condensed, 20);
         let w = p.width_in(face, &text, size).round() as i32;
         p.text_in(
             face,
             center - w / 2,
-            r.1 + 18 - size as i32,
+            r.1 - 3,
             size,
             &text,
             if grabbed { AMBER } else { INK },
@@ -729,7 +780,7 @@ impl App {
             .as_ref()
             .map(|d| d.display.lfo_speeds[lfo])
             .unwrap_or_else(|| self.get(&format!("lfo{}_rate", lfo + 1)));
-        let well = Rect(LEFT, 52, 768, 100);
+        let well = Rect(LEFT, 52, 768, 80);
         self.draw_lfo_trace(p, lfo, rate, well, (776., 760.));
         // The -1 and +1 range.
         for y in [well.1 + 4, well.1 + well.3 - 5] {
@@ -750,16 +801,37 @@ impl App {
             },
             INK3,
         );
+        let selected = self.patch().lfo_destinations[lfo];
+        let selection = selected
+            .map(|dest| {
+                format!(
+                    "Amount > {}  {}",
+                    catalog::DESTINATIONS[dest],
+                    signed_percent(self.patch().routes[lfo][dest])
+                )
+            })
+            .unwrap_or_else(|| "No selected target".into());
+        p.fit_in(Face::Bold, LEFT, 136, 22, 510, &selection, BLUE);
+        p.text_right(
+            Face::Condensed,
+            784,
+            139,
+            18,
+            self.routing_mode_label(),
+            INK2,
+        );
         let routes = self.route_amounts(lfo);
-        let end = p.text_in(Face::Condensed, LEFT + 14, 160, 16, "Routes", INK2);
         p.fit_in(
             Face::Condensed,
-            end + 16,
-            160,
+            LEFT,
+            163,
             16,
-            740 - end,
-            if routes.is_empty() { "None" } else { &routes },
-            if routes.is_empty() { INK3 } else { INK },
+            768,
+            &format!(
+                "Active: {}",
+                if routes.is_empty() { "None" } else { &routes }
+            ),
+            INK2,
         );
         let items = self.page_items(LFO1 + lfo);
         let mut rows = column(&items[..6], LEFT, 186, HALF, 39, 37);

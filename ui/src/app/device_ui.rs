@@ -19,6 +19,7 @@ impl App {
                 && self.patches[i].name == doc.text("name")
                 && self.patches[i].sample == doc.text("sample")
                 && self.patches[i].dirty == d.dirty[i]
+                && self.patches[i].macros == d.macros[i]
                 && self.patches[i].values.get("sample_size").copied()
                     == doc.number("samplesize").ok()
                 && self.patches[i].values.get("normalize").copied() == Some(f32::from(d.normalize))
@@ -60,6 +61,12 @@ impl App {
                         .ok()
                         .filter(|&dest| dest < catalog::DESTINATIONS.len())
                 }),
+                cv_destinations: [state.cv1dest, state.cv2dest].map(|dest| {
+                    usize::try_from(dest)
+                        .ok()
+                        .filter(|&dest| dest < catalog::DESTINATIONS.len())
+                }),
+                macros: d.macros[i].clone(),
                 dirty: d.dirty[i],
             };
         }
@@ -338,6 +345,7 @@ impl App {
         }
     }
     pub(super) fn device_context(&mut self) {
+        self.assignment_context();
         let screen = self.screen_id();
         self.screen_sent = Some(screen);
         if let Some(d) = &mut self.device {
@@ -359,6 +367,10 @@ impl App {
         {
             self.input_received = Some(started);
         }
+        if events.iter().any(|e| matches!(e.action, 10 | 27)) {
+            self.assignment_invalidate();
+        }
+        self.poll_assignment();
         self.dispatch_panel_events(painter, events);
         self.run_due_preview();
         self.device_context();
@@ -372,7 +384,10 @@ impl App {
         // Recall can change DEST without a press, including reloading the
         // same preset. Re-base the readout after the already-synced snapshot.
         if events.iter().any(|event| matches!(event.action, 10 | 27)) {
+            self.assignment_invalidate();
             self.touch = status::Touch::default();
+            self.comparison = None;
+            self.macros_ui.grab = None;
         }
         // Every event in one poll was emitted under the screen set before it.
         let arrival = self.arrival_screen();
@@ -382,6 +397,9 @@ impl App {
         // Holding Shift selects the focused Files row .
         self.perf_shift_edge();
         for event in events {
+            if self.nes_panel_event(&event) {
+                continue;
+            }
             if self.navigation_dirty || self.rendered_context != self.focus_context() {
                 self.render(painter);
             }
@@ -498,7 +516,12 @@ impl App {
         #[cfg(test)]
         self.panel_trace_lines.push(line);
     }
-    fn handle_panel_event(&mut self, event: &device::native::PanelEvent) {
+    pub(super) fn handle_panel_event(&mut self, event: &device::native::PanelEvent) {
+        // Raw Escape may arrive before its GUI FIFO report. Consume that
+        // report even if another button has since changed the visible root.
+        if event.action == 14 && self.consume_assignment_escape() {
+            return;
+        }
         if self.files_ui.listing.is_some() {
             match event.action {
                 14 => {

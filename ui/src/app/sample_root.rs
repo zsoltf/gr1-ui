@@ -434,6 +434,7 @@ impl App {
 
     /// Run a confirmed clear and name what it did.
     pub(super) fn run_clear(&mut self, op: &'static str, slot: usize) {
+        self.comparison = None;
         let focused = self
             .device
             .as_ref()
@@ -480,6 +481,7 @@ impl App {
             return;
         }
         let sample = self.patches[source].sample.clone();
+        self.comparison = None;
         let result = match &mut self.device {
             Some(d) => d.copy_from(arm.kind, source, dest),
             None => {

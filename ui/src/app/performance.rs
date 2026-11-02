@@ -61,7 +61,7 @@ fn seconds(value: f32) -> String {
 }
 
 /// A signed percentage with a true minus sign.
-fn signed_percent(value: f32) -> String {
+pub(super) fn signed_percent(value: f32) -> String {
     let percent = (value * 100.).round();
     if percent < 0. {
         format!("\u{2212}{:.0}%", -percent)
@@ -420,7 +420,14 @@ impl App {
     fn part_header(&self, p: &mut Painter, part: usize, r: Rect) {
         let focused = part == self.part;
         let slot = self.parts[part];
-        let label = format!("{:02}  {}", slot + 1, self.patches[slot].name);
+        let badge = if focused {
+            self.comparison_side()
+                .map(|s| format!("{s}: "))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let label = format!("{:02}  {badge}{}", slot + 1, self.patches[slot].name);
         let y = r.1 + 6;
         let end = 36 + p.width_in(Face::Condensed, &label, 16).round() as i32;
         let end = end.min(r.0 + 400);
@@ -701,15 +708,16 @@ impl App {
         let well = Rect(560, base + 24, 232, 40);
         self.draw_lfo_trace(p, lfo, rate, well, (TRACE_RIGHT, LFO_COLUMNS as f32));
         // DEST selects the Amount knob's target even when that route is zero.
-        // Keep it first and labelled; the remaining active routes follow it.
+        // Keep it labelled; a count points to additional routes on the LFO page.
         let selected = self.patch().lfo_destinations[lfo];
-        let mut x = 560;
+        let x = 560;
         if let Some(dest) = selected {
-            x = p.text_in(
+            p.fit_in(
                 Face::Condensed,
                 x,
                 base + 67,
                 14,
+                194,
                 &format!(
                     "{} {}",
                     catalog::DESTINATIONS[dest],
@@ -720,22 +728,26 @@ impl App {
                 } else {
                     BLUE
                 },
-            ) + 12;
+            );
         }
-        let routes = self.route_amounts_except(lfo, selected);
-        p.fit_in(
-            Face::Condensed,
-            x,
-            base + 67,
-            14,
-            (792 - x).max(0),
-            if routes.is_empty() && selected.is_none() {
-                "No route"
-            } else {
-                &routes
-            },
-            if routes.is_empty() { INK3 } else { INK2 },
-        );
+        if selected.is_none() {
+            p.text_in(Face::Condensed, x, base + 67, 14, "No route", INK3);
+        }
+        let others = self.patch().routes[lfo]
+            .iter()
+            .enumerate()
+            .filter(|(i, value)| Some(*i) != selected && value.abs() > 0.001)
+            .count();
+        if others > 0 {
+            p.text_right(
+                Face::Condensed,
+                792,
+                base + 67,
+                14,
+                &format!("+{others}"),
+                INK2,
+            );
+        }
         self.hits.push(Hit {
             r: Rect(552, base - 2, 248, 88),
             a: Action::Op(if lfo == 0 { "lfo1" } else { "lfo2" }),
@@ -960,29 +972,59 @@ impl App {
 
     fn cv_block(&mut self, p: &mut Painter, cv: usize) {
         let x = 560 + cv as i32 * 124;
-        p.text_in(Face::Condensed, x, 392, 16, &format!("CV {}", cv + 1), INK);
-        let routes = self.route_amounts(cv + 2);
+        p.text_in(Face::Condensed, x, 388, 16, &format!("CV {}", cv + 1), INK);
+        let selected = self.patch().cv_destinations[cv];
+        let others = self.patch().routes[cv + 2]
+            .iter()
+            .enumerate()
+            .filter(|(i, value)| Some(*i) != selected && value.abs() > 0.001)
+            .count();
+        if others > 0 {
+            p.text_right(
+                Face::Condensed,
+                x + 116,
+                388,
+                14,
+                &format!("+{others}"),
+                INK2,
+            );
+        }
+        let text = selected
+            .map(|dest| {
+                format!(
+                    "{} {}",
+                    catalog::DESTINATION_SHORT[dest],
+                    signed_percent(self.patch().routes[cv + 2][dest])
+                )
+            })
+            .unwrap_or_else(|| "No route".into());
         p.fit_in(
             Face::Condensed,
-            x + 38,
-            394,
+            x,
+            404,
             14,
-            78,
-            if routes.is_empty() { "Off" } else { &routes },
-            if routes.is_empty() { INK3 } else { INK2 },
+            116,
+            &text,
+            if selected
+                .is_some_and(|dest| self.readout_target() == Some(LiveTarget::Route(cv + 2, dest)))
+            {
+                AMBER
+            } else {
+                BLUE
+            },
         );
         let amount = self
             .device
             .as_ref()
             .map(|d| d.display.amounts[cv + 2])
             .unwrap_or_else(|| self.get(&format!("cv{}_amount", cv + 1)) / 100.);
-        p.rect(Rect(x, 415, 108, 4), OUTLINE);
+        p.rect(Rect(x, 421, 108, 2), OUTLINE);
         p.rect(
             Rect(
                 x,
-                415,
+                421,
                 (108. * amount.abs().clamp(0., 1.)).round() as i32,
-                4,
+                2,
             ),
             BLUE,
         );
@@ -990,6 +1032,14 @@ impl App {
             r: Rect(x - 6, 388, 124, 36),
             a: Action::Op(if cv == 0 { "cv1" } else { "cv2" }),
         });
+    }
+
+    pub(super) fn routing_mode_label(&self) -> &'static str {
+        if self.get("matrix_mode") > 0. {
+            "Panel: Matrix"
+        } else {
+            "Panel: 1-to-1"
+        }
     }
 
     /// A source's routes in the focused patch, as "Spray +40%   Tilt +15%".

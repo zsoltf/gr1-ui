@@ -45,6 +45,8 @@ api! {
     gr_set_sampling_enabled(i32)->i32; gr_enable_rec_to_patch(i32); gr_is_recording()->i32;
     gr_is_part_recording()->i32; gr_get_recpos()->f32;
     gr_set_modmatrix_entry_float(i32,i32,f32);
+    gr_get_matrix_conf()->i32;
+    gr_set_lfo(u32,u32,u32,f32,f32);
     gr_calc_stencil(i32,i32,i32,i32,*mut f32);
     gr_calc_stencil_rec(i32,i32,i32,i32,*mut f32,f32);
     gr_get_part_patchnum(i32)->i32;
@@ -117,6 +119,7 @@ pub fn preflight(path: &Path) -> Result<String> {
 
 pub struct Engine {
     pub api: Api,
+    pub panel: &'static crate::panel::Input,
     ipc: NonNull<Ipc>,
     _library: ManuallyDrop<Library>,
     playing: *const u8,
@@ -125,7 +128,11 @@ pub struct Engine {
     voice_amplitudes: *const f32,
     one_to_one: *mut u8,
     aux_recording: *const u8,
+    sampler_connected: *const u8,
+    master_volume: *const f32,
     active_patch: *const *const u8,
+    macro_patches: *mut u8,
+    macro_setters: [unsafe extern "C" fn(*mut u8, f32); 9],
     vu_clipped: *const i32,
     vu_soft_clipped: *const i32,
     lfo_values: unsafe extern "C" fn(*const u8, *mut f32),
@@ -214,6 +221,23 @@ fn pipe(path: &str) -> Result<File> {
         .map_err(|e| e.to_string())
 }
 impl Engine {
+    pub fn master_volume(&self) -> f32 {
+        unsafe { self.master_volume.read_volatile() }
+    }
+    pub fn select_lfo(&mut self, slot: usize, source: usize, shape: i32, dest: usize, amount: f32) {
+        unsafe {
+            (self.api.gr_set_lfo)(source as u32, shape as u32, dest as u32, -1., -1.);
+            // Same source-amount metadata written by the physical Amount handler.
+            // The public API reserves -1 as "unchanged", so it cannot write -100%.
+            self.macro_patches
+                .add(slot * 0x1838 + 0x3f8 + source * 0x48)
+                .cast::<f32>()
+                .write_volatile(amount);
+        }
+    }
+    pub fn sampler_connected(&self) -> bool {
+        unsafe { self.sampler_connected.read_volatile() != 0 }
+    }
     pub fn input_clipped(&self) -> bool {
         // gr_get_vu_clipped reads these two flags, but also logs every call.
         unsafe { self.vu_clipped.read_volatile() != 0 || self.vu_soft_clipped.read_volatile() != 0 }
@@ -245,8 +269,40 @@ impl Engine {
             return Err("Another Rust GR-1 host is running".into());
         }
         // Resolve everything before native initialization changes device state.
-        let lib = unsafe { Library::new(path) }.map_err(|e| e.to_string())?;
+        let lib: Library = unsafe {
+            libloading::os::unix::Library::open(Some(path), libc::RTLD_NOW | libc::RTLD_LOCAL)
+        }
+        .map(Library::from)
+        .map_err(|e| e.to_string())?;
+        let panel_bridge = unsafe { super::panel::prepare(&lib) }?;
+        let nes_audio_bridge = unsafe { super::nes_audio::prepare(&lib) }?;
         let api = unsafe { Api::load(&lib) }?;
+        // Pinned Patch array stride, base fields and narrow setter call shapes:
+        // docs/performance-macros.md. Resolve before initialization.
+        let macro_patches = unsafe {
+            *lib.get::<*mut u8>(b"patches\0")
+                .map_err(|e| e.to_string())?
+        };
+        let mut macro_setters = Vec::new();
+        for name in [
+            b"_ZN5Patch14set_center_posEf\0".as_slice(),
+            b"_ZN5Patch19set_grain_size_baseEf\0",
+            b"_ZN5Patch14set_spray_baseEf\0",
+            b"_ZN5Patch16set_density_baseEf\0",
+            b"_ZN5Patch8set_scanEf\0",
+            b"_ZN5Patch17set_panspray_baseEf\0",
+            b"_ZN5Patch13set_cutoff_hzEf\0",
+            b"_ZN5Patch13set_resonanceEf\0",
+            b"_ZN5Patch15set_tuning_baseEf\0",
+        ] {
+            macro_setters.push(unsafe {
+                *lib.get::<unsafe extern "C" fn(*mut u8, f32)>(name)
+                    .map_err(|e| e.to_string())?
+            });
+        }
+        let macro_setters = macro_setters
+            .try_into()
+            .map_err(|_| "Expected nine macro setters")?;
         let playing = unsafe {
             *lib.get::<*const u8>(b"playing\0")
                 .map_err(|e| e.to_string())?
@@ -257,6 +313,14 @@ impl Engine {
         };
         let aux_recording = unsafe {
             *lib.get::<*const u8>(b"lfo_record_active\0")
+                .map_err(|e| e.to_string())?
+        };
+        let sampler_connected = unsafe {
+            *lib.get::<*const u8>(b"sampler_connected\0")
+                .map_err(|e| e.to_string())?
+        };
+        let master_volume = unsafe {
+            *lib.get::<*const f32>(b"master_volume\0")
                 .map_err(|e| e.to_string())?
         };
         let sliders = unsafe {
@@ -295,18 +359,23 @@ impl Engine {
         // Once initialized, neither this memory nor the library may be released.
         let library = ManuallyDrop::new(lib);
         unsafe {
+            nes_audio_bridge.install()?;
+        }
+        let panel = unsafe { panel_bridge.install() }?;
+        unsafe {
             (api.libgr_create)();
             (api.ipc_init)(ipc.as_ptr());
             (api.phui_init)();
         }
         let events = pipe("/tmp/grui_pipe")?;
         let blink = pipe("/tmp/blinkpipe")?;
-        let panel = pipe("/tmp/phui_pipe")?;
+        let panel_pipe = pipe("/tmp/phui_pipe")?;
         unsafe {
             (api.gr_init_synthesis)();
         }
         Ok(Self {
             api,
+            panel,
             ipc,
             _library: library,
             playing,
@@ -315,14 +384,18 @@ impl Engine {
             voice_amplitudes,
             one_to_one,
             aux_recording,
+            sampler_connected,
+            master_volume,
             active_patch,
+            macro_patches,
+            macro_setters,
             vu_clipped,
             vu_soft_clipped,
             lfo_values,
             _single_caller: PhantomData,
             events,
             blink,
-            _panel: panel,
+            _panel: panel_pipe,
             panel_stream: PanelStream::default(),
             _host_lock: host_lock,
         })
@@ -352,6 +425,33 @@ impl Engine {
         }
         trace_threads("after-native-start");
         Ok(())
+    }
+    /// Read parameter bases, not per-voice native modulation outputs.
+    pub fn macro_raw(&self, slot: usize) -> [f32; 9] {
+        assert!(slot < 32);
+        const OFFSETS: [usize; 9] = [
+            0x2f0, 0x220, 0x234, 0x218, 0x2e4, 0x238, 0x24c, 0x260, 0x264,
+        ];
+        std::array::from_fn(|i| unsafe {
+            self.macro_patches
+                .add(slot * 0x1838 + OFFSETS[i])
+                .cast::<f32>()
+                .read_volatile()
+        })
+    }
+    pub fn macro_write(&mut self, slot: usize, target: usize, value: f32) -> f32 {
+        assert!(slot < 32 && target < 9 && value.is_finite());
+        unsafe {
+            let patch = self.macro_patches.add(slot * 0x1838);
+            if target == 0 {
+                // Housekeeping adds scan travel to this base at 0x13278.
+                // set_center_pos would clear the independent scan accumulator.
+                patch.add(0x2f0).cast::<f32>().write_volatile(value);
+            } else {
+                (self.macro_setters[target])(patch, value);
+            }
+        }
+        self.macro_raw(slot)[target]
     }
     pub fn snapshot(&mut self) -> Ipc {
         unsafe {

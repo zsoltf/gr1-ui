@@ -10,7 +10,9 @@ import tarfile
 
 ROOT = Path(__file__).absolute().parent.parent
 DOWNLOAD_FILES = (
-    'gr1-ui', 'lib/libSDL2-2.0.so.0', 'fonts/DejaVuSans.ttf',
+    'gr1-ui', 'gr1-nes-worker', 'lib/fceumm_libretro.so',
+    'nes/fceumm-source.tar.gz', 'nes/bridge.c', 'nes/COPYING',
+    'lib/libSDL2-2.0.so.0', 'fonts/DejaVuSans.ttf',
     'fonts/DejaVuSans-Bold.ttf', 'fonts/DejaVuSansCondensed.ttf',
     'FONT-LICENSE.txt', 'FONT-LICENSE-DejaVu-2.37.txt', 'SDL-LICENSE.txt',
     'LICENSE', 'COPYRIGHT', 'THIRD-PARTY-NOTICES.md', 'DEPENDENCY-LICENSES.txt',
@@ -90,6 +92,8 @@ def dependency_notices(path):
             continue
         root = Path(package['manifest_path']).parent
         licenses = [root / name for name in sorted(allowed) if (root / name).is_file()]
+        if package['name'] == 'r-efi' and package['version'] == '6.0.0':
+            licenses += [root / 'AUTHORS'] # Contains its full MIT grant and copyright.
         if package['name'] == 'sdl2-sys':
             licenses += [sdl_wrapper / 'LICENSE', root / 'SDL/LICENSE.txt']
         if not licenses:
@@ -106,7 +110,7 @@ def bundle(package, assets, source, cargo_metadata, revision, output):
         if name == 'DEPENDENCY-LICENSES.txt':
             files[name] = (dependency_notices(cargo_metadata), 0o644)
             continue
-        if name in ('gr1-ui', 'lib/libSDL2-2.0.so.0'):
+        if name in ('gr1-ui', 'gr1-nes-worker', 'lib/libSDL2-2.0.so.0', 'lib/fceumm_libretro.so') or name.startswith('nes/'):
             path = package / name
         elif name.startswith('fonts/') or name in ('FONT-LICENSE.txt', 'FONT-LICENSE-DejaVu-2.37.txt', 'SDL-LICENSE.txt'):
             path = assets / name
@@ -119,7 +123,7 @@ def bundle(package, assets, source, cargo_metadata, revision, output):
             path = source / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'required regular file missing: {path}')
-        files[name] = (path.read_bytes(), 0o755 if name == 'gr1-ui' or name.endswith(('.sh', '.py')) else 0o644)
+        files[name] = (path.read_bytes(), 0o755 if name in ('gr1-ui', 'gr1-nes-worker') or name.endswith(('.sh', '.py')) else 0o644)
     # Identity of the build, including Actions checkouts, supersedes export base.
     files['SOURCE_REVISION'] = ((revision + '\n').encode(), 0o644)
     files = metadata(files, revision)

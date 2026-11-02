@@ -390,6 +390,7 @@ impl App {
         );
     }
     pub(super) fn perf_copy_cell(&mut self, kind: &'static str, from: usize, to: usize) {
+        self.comparison = None;
         self.copy_arm = None;
         let result = match &mut self.device {
             Some(d) => d.copy_from(kind, from, to),

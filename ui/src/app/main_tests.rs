@@ -335,13 +335,37 @@ fn several_enabled_parts_draw_one_row_each_with_the_focus_bar() {
 }
 
 #[test]
-fn dsp_bar_appears_only_with_metering_on() {
-    let (mut app, mut p) = app();
-    assert_eq!(count(&p, Rect(0, 425, 300, 3), BLUE), 0);
-    let dsp = app.setting_index("dsp");
-    app.set(dsp, 1.);
-    app.render(&mut p);
-    assert!(count(&p, Rect(0, 425, 300, 3), BLUE) > 800);
+fn dsp_meter_is_labelled_and_visible_on_main_and_menus_only_when_enabled() {
+    for theme in [Theme::Dark, Theme::White] {
+        for menu in [false, true] {
+            let mut panel = super::panel_tests::Panel::new();
+            panel.app.appearance.theme = theme;
+            if menu {
+                panel.events(&[(13, 0)]);
+            }
+            let area = Rect(684, 428, 100, 40);
+            let dsp = panel.app.setting_index("dsp");
+            panel.app.set(dsp, 0.);
+            panel.events(&[]);
+            let off = panel.painter.save(area);
+            panel.app.set(dsp, 1.);
+            panel.events(&[]);
+            assert!(count(&panel.painter, Rect(684, 457, 40, 8), BLUE) >= 40 * 8);
+            assert!(count(&panel.painter, Rect(684, 430, 100, 22), BLUE) > 100);
+            if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
+                panel
+                    .painter
+                    .png(
+                        &std::path::PathBuf::from(dir)
+                            .join(format!("dsp-{menu}-{}.png", theme.name())),
+                    )
+                    .unwrap();
+            }
+            panel.app.set(dsp, 0.);
+            panel.events(&[]);
+            assert_eq!(off, panel.painter.save(area));
+        }
+    }
 }
 
 /// Relative luminance per WCAG.
@@ -355,6 +379,18 @@ fn luminance([r, g, b]: [u8; 3]) -> f32 {
         }
     };
     0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+#[test]
+fn primary_controls_remain_legible_at_the_default_half_brightness() {
+    let foreground = luminance(INK.rgb(Theme::Dark, 50));
+    for background in [BACKGROUND, WELL, BLUE_WASH] {
+        let contrast = (foreground + 0.05) / (luminance(background.rgb(Theme::Dark, 50)) + 0.05);
+        assert!(
+            contrast >= 4.5,
+            "primary control text at 50%: {contrast:.2}"
+        );
+    }
 }
 
 #[test]

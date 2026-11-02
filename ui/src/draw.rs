@@ -15,8 +15,8 @@ impl Color {
     }
 }
 
-// Section 5.2 of the redesign: each role has a White and a Dark value. No
-// screen owns its own palette, so dialogs, focus, plots and lists change together.
+// Shared White/Dark roles, refining the redesign's control-text contrast.
+// No screen owns its own palette: dialogs, focus, plots and lists change together.
 /// Screen. Dark is true black: the backlight is the floor.
 pub const BACKGROUND: Color = Color([233, 234, 230], [0, 0, 0]);
 /// Plot wells and cells.
@@ -28,11 +28,11 @@ pub const RULE: Color = Color([198, 203, 200], [30, 42, 51]);
 /// Brackets, outlines and empty bar tracks.
 pub const OUTLINE: Color = Color([167, 175, 172], [46, 62, 74]);
 /// Primary text.
-pub const INK: Color = Color([17, 21, 24], [212, 221, 226]);
+pub const INK: Color = Color([17, 21, 24], [250, 252, 254]);
 /// Labels and secondary text.
-pub const INK2: Color = Color([74, 86, 94], [138, 154, 165]);
+pub const INK2: Color = Color([74, 86, 94], [198, 210, 220]);
 /// Dimmed, inactive and empty.
-pub const INK3: Color = Color([140, 150, 156], [79, 93, 103]);
+pub const INK3: Color = Color([140, 150, 156], [132, 148, 160]);
 /// Focus, current page, structure strokes, On.
 pub const BLUE: Color = Color([15, 104, 176], [74, 163, 227]);
 /// Focus and selection backgrounds.
@@ -64,6 +64,14 @@ pub const CURVE_FILL: Color = Color([211, 227, 239], [11, 28, 41]);
 pub const WAVEFORM_DIM: Color = Color([188, 200, 208], [28, 43, 54]);
 /// Spray range in unfocused part rows (as above).
 pub const SPOTLIGHT_DIM: Color = Color([112, 151, 175], [54, 85, 106]);
+
+/// Stable identities for the four host macros; numbers and shapes accompany color.
+pub const MACRO_COLORS: [Color; 4] = [
+    Color([15, 104, 176], [110, 203, 252]),
+    Color([136, 91, 0], [245, 210, 108]),
+    Color([22, 112, 71], [126, 225, 179]),
+    Color([112, 72, 164], [199, 166, 250]),
+];
 
 // The earlier role names, mapped one to one onto the tokens so menus, dialogs
 // and browsers keep their behavior under the new palette.

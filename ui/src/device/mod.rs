@@ -1,10 +1,15 @@
 pub mod abi;
 pub mod bindings;
+mod comparison;
 pub mod copy;
 pub mod display;
 pub mod layout;
+pub mod lfo;
 pub mod listing;
+mod macros;
 pub mod native;
+mod nes_audio;
+mod panel;
 pub mod storage;
 #[cfg(test)]
 mod tests;
@@ -18,12 +23,35 @@ use std::{
 };
 use storage::{Document, Performance, Result};
 
+pub type CaptureTarget = (usize, usize, usize, usize, String);
+// The real controller and the native-boundary substitute use this ordering:
+// refresh, validate the named target, then load exactly once.
+fn load_capture_with<T>(
+    host: &mut T,
+    expected: &CaptureTarget,
+    refresh: impl FnOnce(&mut T) -> Result<CaptureTarget>,
+    load: impl FnOnce(&mut T, usize) -> Result<()>,
+) -> Result<()> {
+    let actual = refresh(host)?;
+    if &actual != expected {
+        return Err("Capture load cancelled: the target patch changed".into());
+    }
+    load(host, actual.3)
+}
 pub struct Device {
     engine: Engine,
+    comparison: Option<crate::compare::Comparison<comparison::Version>>,
     /// The data layout under the data root, detected once at startup.
     pub layout: layout::Layout,
     pub documents: Vec<Document>,
     pub states: Vec<Ipc>,
+    pub macros: Vec<crate::macros::Bank>,
+    macro_runtime: Vec<crate::macros::Runtime>,
+    macro_backups: Vec<crate::macros::Bank>,
+    macro_active: [bool; 32],
+    macro_started: std::time::Instant,
+    macro_frame_seconds: f64,
+    macro_last_tick: std::time::Instant,
     pub dirty: [bool; 32],
     pub system: Document,
     pub performance: Performance,
@@ -65,8 +93,22 @@ impl Device {
         let engine = Engine::open(library)?;
         let mut result = Self {
             engine,
+            comparison: None,
             documents: docs.clone(),
             states: vec![Ipc::default(); 32],
+            macros: docs
+                .iter()
+                .map(|d| crate::macros::Bank::decode(d.text(crate::macros::KEY)))
+                .collect(),
+            macro_runtime: vec![crate::macros::Runtime::default(); 32],
+            macro_backups: docs
+                .iter()
+                .map(|d| crate::macros::Bank::decode(d.text(crate::macros::KEY)))
+                .collect(),
+            macro_active: [false; 32],
+            macro_started: std::time::Instant::now(),
+            macro_frame_seconds: 0.,
+            macro_last_tick: std::time::Instant::now(),
             dirty: [false; 32],
             system,
             performance: perf,
@@ -107,6 +149,15 @@ impl Device {
         self.poll()?;
         Ok(())
     }
+    pub fn master_volume(&self) -> f32 {
+        self.engine.master_volume() * 100.
+    }
+    pub fn scan_live_input(&self) -> bool {
+        self.states[self.slot()].sampling_enabled != 0 && self.engine.sampler_connected()
+    }
+    pub fn panel_input(&self) -> &crate::panel::Input {
+        self.engine.panel
+    }
     pub fn slot(&self) -> usize {
         self.performance.multis[self.performance.current].patchnums[self.part()] as usize
     }
@@ -118,7 +169,7 @@ impl Device {
         if slot >= 32 {
             return Err("Native engine returned an invalid preset".into());
         }
-        let state = self.engine.snapshot();
+        let state = self.base_snapshot();
         if self.states[slot] != state {
             self.states[slot] = state;
             let before = self.documents[slot].clone();
@@ -130,6 +181,8 @@ impl Device {
         self.performance.current = state.current_multi_preset.clamp(0, 3) as usize;
         self.performance.multis = state.multi_presets;
         self.performance.validate()?;
+        self.recall_macro_membership();
+        self.expire_comparison();
         Ok(slot)
     }
     pub fn poll(&mut self) -> Result<Vec<PanelEvent>> {
@@ -158,6 +211,7 @@ impl Device {
             }
         }
         let slot = self.capture()?;
+        self.tick_macros(false);
         self.playing = self.engine.playing();
         let was_recording = self.recording;
         unsafe {
@@ -190,13 +244,16 @@ impl Device {
         // Loads/edits invalidate explicitly; recording and length changes are
         // handled separately. Preset recall may restore PCM of the same length.
         if events.iter().any(|e| matches!(e.action, 10 | 27)) {
+            self.end_comparison();
             self.display.waves[slot].frames = -1;
         }
         self.last_slot = slot;
+        self.expire_comparison();
         self.poll_display();
         Ok(events)
     }
     fn refresh_waveform(&mut self) {
+        self.end_comparison();
         self.display.invalidate();
         self.poll_display();
     }
@@ -212,12 +269,15 @@ impl Device {
         self.editable()?;
         storage::validate_ipc(&p)?;
         self.engine.apply_patch(&p);
+        let slot = self.slot();
+        self.macro_runtime[slot].reset();
         let slot = self.capture()?;
         self.dirty[slot] = true;
+        self.tick_macros(true);
         Ok(())
     }
     pub fn param(&mut self, index: usize, alternate: bool, value: f32) -> Result<()> {
-        let mut p = self.engine.snapshot();
+        let mut p = self.base_snapshot();
         if alternate && matches!(index, 4 | 5) {
             bindings::patch(if index == 4 { "direction" } else { "pan" })
                 .unwrap()
@@ -268,7 +328,7 @@ impl Device {
                 .ok_or("Invalid voice")? as usize
                 - 1;
             if id.ends_with("_pitch") {
-                let p = self.engine.snapshot();
+                let p = self.base_snapshot();
                 let range = p.slider_semitones as f32;
                 if range <= 0. || value < p.basenote as f32 || value > p.basenote as f32 + range {
                     return Err(format!(
@@ -293,7 +353,7 @@ impl Device {
         } else if id == "matrix_mode" {
             self.engine.set_panel_mode(value != 0.);
         } else if let Some(binding) = bindings::patch(id) {
-            let mut p = self.engine.snapshot();
+            let mut p = self.base_snapshot();
             binding.write(&mut p, value);
             self.apply(p)?;
             if id == "sampling" {
@@ -320,7 +380,7 @@ impl Device {
         Ok(())
     }
     pub fn scale(&mut self, notes: [bool; 12]) -> Result<()> {
-        let mut p = self.engine.snapshot();
+        let mut p = self.base_snapshot();
         p.western_scale = notes.map(i32::from);
         self.apply(p)
     }
@@ -392,8 +452,9 @@ impl Device {
     pub fn record(&mut self, on: bool) -> Result<()> {
         if on {
             self.editable()?;
+            self.end_comparison();
         }
-        let mut p = self.engine.snapshot();
+        let mut p = self.base_snapshot();
         if on {
             if p.startmode == 0 {
                 p.startmode = 1;
@@ -409,6 +470,9 @@ impl Device {
         Ok(())
     }
     pub fn aux(&mut self, on: bool) {
+        if on {
+            self.end_comparison();
+        }
         self.engine.aux_record(on);
     }
     pub fn multi(&mut self, f: impl FnOnce(&mut Multi)) -> Result<()> {
@@ -440,7 +504,27 @@ impl Device {
         self.capture()?;
         Ok(())
     }
+    pub fn load_capture(&mut self, path: &Path, expected: &CaptureTarget) -> Result<()> {
+        load_capture_with(
+            self,
+            expected,
+            |host| {
+                host.capture()?;
+                host.editable()?;
+                let slot = host.slot();
+                Ok((
+                    host.performance_slot,
+                    host.performance.current,
+                    host.part(),
+                    slot,
+                    host.documents[slot].text("sample").into(),
+                ))
+            },
+            |host, slot| host.load_sample(path, slot),
+        )
+    }
     pub fn load_sample(&mut self, path: &Path, slot: usize) -> Result<()> {
+        self.suspend_macros();
         if slot >= 32 || !path.is_file() {
             return Err("Select an audio file".into());
         }
@@ -462,6 +546,7 @@ impl Device {
             (self.engine.api.gr_set_sample_name)(slot as i32, sample.as_ptr());
             (self.engine.api.gr_set_preset_name)(slot as i32, preset.as_ptr());
             (self.engine.api.gr_backup_patch)(slot as i32);
+            self.macro_backups[slot] = self.macros[slot].clone();
         }
         self.documents[slot].put("sample", name);
         self.documents[slot].put("name", preset.to_string_lossy());
@@ -508,6 +593,8 @@ impl Device {
         Ok(())
     }
     fn install_patch(&mut self, slot: usize, doc: &Document, sample: &Path) -> Result<i32> {
+        self.suspend_macros();
+        self.end_comparison();
         let p = doc.ipc()?;
         let c = Engine::string(sample)?;
         unsafe {
@@ -524,9 +611,12 @@ impl Device {
             (self.engine.api.gr_duplicate_sample)();
         }
         self.engine.apply_patch(&p);
-        self.states[slot] = self.engine.snapshot();
+        self.macro_runtime[slot].reset();
+        self.macros[slot] = crate::macros::Bank::decode(doc.text(crate::macros::KEY));
+        self.states[slot] = self.base_snapshot();
         unsafe {
             (self.engine.api.gr_backup_patch)(slot as i32);
+            self.macro_backups[slot] = self.macros[slot].clone();
         }
         if self.display.trace {
             eprintln!(
@@ -614,6 +704,7 @@ impl Device {
         self.performance_source != self.performance_paths[self.performance_slot]
     }
     fn capture_all(&mut self) -> Result<()> {
+        self.suspend_macros();
         self.record(false)?;
         self.capture()?;
         let perf = self.performance.clone();
@@ -627,6 +718,7 @@ impl Device {
             {
                 if on != 0 {
                     (self.engine.api.gr_backup_patch)(*slot);
+                    self.macro_backups[*slot as usize] = self.macros[*slot as usize].clone();
                 }
             }
             // Match stock save_perf: keep the current sample edit while
@@ -638,7 +730,7 @@ impl Device {
             (self.engine.api.gr_set_monotimbral)();
             for i in 0..32 {
                 (self.engine.api.gr_set_preset)(i as i32);
-                let state = self.engine.snapshot();
+                let state = self.base_snapshot();
                 self.states[i] = state;
                 self.documents[i].update(&state);
             }
@@ -721,10 +813,13 @@ impl Device {
         }
         replace_directory(&stage, &dest)?;
         self.dirty[slot] = false;
+        self.suspend_macros();
         unsafe {
             (self.engine.api.gr_backup_patch)(slot as i32);
+            self.macro_backups[slot] = self.macros[slot].clone();
             (self.engine.api.gr_clear_sample_dirty)();
         }
+        self.tick_macros(true);
         Ok(())
     }
     pub fn save_performance(&mut self, index: usize) -> Result<()> {
@@ -783,7 +878,7 @@ impl Device {
     }
     pub fn rename_patch(&mut self, name: &str) -> Result<()> {
         storage::file_name(name)?;
-        let mut p = self.engine.snapshot();
+        let mut p = self.base_snapshot();
         storage::set_text(&mut p.name, name)?;
         self.apply(p)
     }
@@ -796,6 +891,8 @@ impl Device {
     /// Copy `kind` from preset `source` into `destination`, as stock's
     /// copy and paste between presets does (manual p.49).
     pub fn copy_from(&mut self, kind: &str, source: usize, destination: usize) -> Result<()> {
+        self.suspend_macros();
+        self.end_comparison();
         self.editable()?;
         if destination >= 32 || source >= 32 {
             return Err("Invalid preset slot".into());
@@ -819,6 +916,7 @@ impl Device {
             {
                 if on != 0 {
                     (self.engine.api.gr_backup_patch)(*slot);
+                    self.macro_backups[*slot as usize] = self.macros[*slot as usize].clone();
                 }
             }
             (self.engine.api.gr_all_notes_off)();
@@ -837,7 +935,13 @@ impl Device {
             (self.engine.api.gr_set_sample_name)(destination as i32, c.as_ptr());
             (self.engine.api.gr_backup_patch)(destination as i32);
         }
-        self.states[destination] = self.engine.snapshot();
+        self.macro_runtime[destination].reset();
+        if kind != "copy_sample" {
+            self.macros[destination] = self.macros[source].clone();
+            self.documents[destination].put(crate::macros::KEY, self.macros[destination].encode());
+        }
+        self.macro_backups[destination] = self.macros[destination].clone();
+        self.states[destination] = self.base_snapshot();
         self.documents[destination].update(&self.states[destination]);
         self.documents[destination].put(
             "samplesize",
@@ -853,12 +957,16 @@ impl Device {
         Ok(())
     }
     pub fn clear(&mut self, sample_only: bool) -> Result<()> {
+        self.suspend_macros();
         self.editable()?;
         self.record(false)?;
         unsafe {
             (self.engine.api.gr_init_current_sample)(1., 1);
         }
         if !sample_only {
+            let slot = self.slot();
+            self.macros[slot] = Default::default();
+            self.documents[slot].put(crate::macros::KEY, self.macros[slot].encode());
             self.apply(Document::defaults("patch").ipc()?)?;
         }
         self.refresh_waveform();
@@ -873,6 +981,8 @@ impl Device {
         Ok(())
     }
     pub fn initialize_performance(&mut self) -> Result<()> {
+        self.suspend_macros();
+        self.end_comparison();
         unsafe {
             (self.engine.api.gr_all_notes_off)();
             (self.engine.api.gr_mute_sound)();
@@ -885,12 +995,16 @@ impl Device {
                 (self.engine.api.gr_init_current_sample)(1., 1);
             }
             self.engine.apply_patch(&defaults);
-            self.states[i as usize] = self.engine.snapshot();
+            self.macro_runtime[i as usize].reset();
+            self.macros[i as usize] = Default::default();
+            self.documents[i as usize].put(crate::macros::KEY, self.macros[i as usize].encode());
+            self.states[i as usize] = self.base_snapshot();
             self.documents[i as usize].update(&self.states[i as usize]);
             self.documents[i as usize].put("samplesize", 1.);
             unsafe {
                 (self.engine.api.gr_duplicate_sample)();
                 (self.engine.api.gr_backup_patch)(i);
+                self.macro_backups[i as usize] = self.macros[i as usize].clone();
             }
         }
         self.performance = Performance::default();

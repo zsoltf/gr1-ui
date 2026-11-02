@@ -1,9 +1,14 @@
+mod comparison;
 mod components;
 mod device_ui;
 mod listing;
+mod macro_assign;
+mod macro_draw;
+mod macros_ui;
 #[cfg(test)]
 mod main_tests;
 mod navigation;
+mod nes_ui;
 mod overlay;
 mod overlay_draw;
 #[cfg(test)]
@@ -15,6 +20,7 @@ mod perf_files;
 mod perf_pages;
 mod perf_root;
 mod performance;
+mod pickup;
 mod sample_draw;
 mod sample_root;
 #[cfg(test)]
@@ -64,6 +70,8 @@ struct Patch {
     routes: [[f32; 11]; 9],
     /// The engine's current DEST selection, independent of route amounts.
     lfo_destinations: [Option<usize>; 2],
+    cv_destinations: [Option<usize>; 2],
+    macros: crate::macros::Bank,
     dirty: bool,
 }
 impl Patch {
@@ -95,6 +103,8 @@ impl Patch {
             values: HashMap::new(),
             routes,
             lfo_destinations: [Some(1), Some(7)],
+            cv_destinations: [Some(0), Some(1)],
+            macros: Default::default(),
             dirty: false,
         }
     }
@@ -204,6 +214,7 @@ impl ListView {
     }
 }
 struct App {
+    nes_ui: nes_ui::NesUi,
     demo_started: Instant,
     /// Tests pin the desktop demo's clock so a simulated trace is the same
     /// every run.
@@ -274,6 +285,8 @@ struct App {
     performance_configs: Vec<[([usize; 4], [bool; 4], [f32; 4]); 4]>,
     performance_snapshot: Vec<usize>,
     touch: status::Touch,
+    dsp_peak: Option<(f32, Instant)>,
+    comparison: Option<crate::compare::Comparison<Patch>>,
     /// GR1_UI_PANEL_TRACE=1: log every received panel event (device_ui.rs).
     panel_trace: bool,
     panel_batch: u64,
@@ -303,6 +316,7 @@ struct App {
     strip_drawn: Option<(Duration, &'static str)>,
     /// The Patch root's pages, focus memory and grab .
     patch_ui: patch_root::PatchRoot,
+    macros_ui: macros_ui::Ui,
 }
 impl App {
     fn new() -> Self {
@@ -332,7 +346,9 @@ impl App {
         .collect();
         let catalog = catalog::catalog();
         Self {
+            nes_ui: Default::default(),
             patch_ui: patch_root::PatchRoot::new(&catalog),
+            macros_ui: Default::default(),
             catalog,
             demo_started: Instant::now(),
             #[cfg(test)]
@@ -361,6 +377,8 @@ impl App {
             performance_configs: vec![[([0, 1, 2, 3], [true, true, false, false], [80.; 4]); 4]; 4],
             performance_snapshot: vec![0; 4],
             touch: status::Touch::default(),
+            dsp_peak: None,
+            comparison: None,
             saved: patches.clone(),
             patches,
             system: HashMap::new(),
@@ -462,6 +480,9 @@ impl App {
             return;
         }
         let s = self.catalog[index].clone();
+        if s.id == "sample_size" {
+            self.comparison = None;
+        }
         if s.id == "sampling" && value == 0. && self.recording == Some(self.parts[self.part]) {
             self.recording = None;
         }
@@ -550,11 +571,22 @@ impl App {
         }
     }
     fn render(&mut self, p: &mut Painter) {
+        if self.nes_active() {
+            self.hits.clear();
+            self.list = None;
+            self.list_hits.clear();
+            self.draw_nes(p);
+            self.navigation_dirty = false;
+            self.rendered_context = self.focus_context();
+            return;
+        }
+        self.assignment_context();
         self.render_pass(p);
         if self.navigation_dirty {
             // One layout correction can reveal a focused row after an editor resizes a list.
             self.render_pass(p);
         }
+        self.draw_lfo_assignment(p);
     }
     fn render_pass(&mut self, p: &mut Painter) {
         #[cfg(test)]
@@ -568,6 +600,7 @@ impl App {
         self.list = None;
         self.list_hits.clear();
         // Every frame, so the readout never reports a change older than its hold.
+        self.expire_comparison();
         self.track_touch();
         self.observe_sample_state();
         if self.overlay_active() {
@@ -945,16 +978,24 @@ impl App {
                 (value - min) / (max - min)
             };
             let slider = self.live_slider();
-            p.rect(Rect(slider.0, slider.1 + 27, slider.2, 3), LINE);
-            p.rect(
-                Rect(
-                    slider.0,
-                    slider.1 + 27,
-                    (fraction * slider.2 as f32) as i32,
-                    3,
-                ),
-                AMBER,
-            );
+            let rail = Rect(slider.0, slider.1 + 27, slider.2, 3);
+            if let Some(zero) = self.target_zero(edit.target) {
+                components::draw_signed_fraction(p, rail, fraction, zero, AMBER);
+                p.text_in(
+                    Face::Condensed,
+                    rail.0 + (zero * rail.2 as f32) as i32 - 4,
+                    rail.1 + 23,
+                    14,
+                    "0",
+                    INK2,
+                );
+            } else {
+                p.rect(rail, LINE);
+                p.rect(
+                    Rect(rail.0, rail.1, (fraction * rail.2 as f32) as i32, 3),
+                    AMBER,
+                );
+            }
             p.round_rect(
                 Rect(
                     slider.0 - 7 + (fraction * slider.2 as f32) as i32,
@@ -998,11 +1039,16 @@ impl App {
             (value - min) / (max - min)
         };
         let sw = w - 332;
-        p.rect(Rect(x + 14, y + 39, sw, 3), LINE);
-        p.rect(
-            Rect(x + 14, y + 39, (fraction * sw as f32) as i32, 3),
-            AMBER,
-        );
+        let rail = Rect(x + 14, y + 39, sw, 3);
+        if let Some(zero) = self.target_zero(edit.target) {
+            components::draw_signed_fraction(p, rail, fraction, zero, AMBER);
+        } else {
+            p.rect(rail, LINE);
+            p.rect(
+                Rect(rail.0, rail.1, (fraction * sw as f32) as i32, 3),
+                AMBER,
+            );
+        }
         p.round_rect(
             Rect(x + 8 + (fraction * sw as f32) as i32, y + 27, 12, 27),
             3,
@@ -1246,7 +1292,29 @@ impl App {
         let r = Rect(24, 233, 752, 48);
         p.rect(Rect(34, 253, 732, 5), LINE);
         let x = 34 + ((value - min) / (max - min) * 732.).clamp(0., 732.) as i32;
-        p.rect(Rect(34, 253, x - 34, 5), ACTIVE);
+        let bipolar = min < 0.
+            && max > 0.
+            && !matches!(&self.modal, Some(Modal::Edit { index, .. }) if matches!(self.catalog[*index].kind, Kind::Number { unit: "MIDI", .. }));
+        if bipolar {
+            let zero = -min / (max - min);
+            components::draw_signed_fraction(
+                p,
+                Rect(34, 253, 732, 5),
+                (value - min) / (max - min),
+                zero,
+                AMBER,
+            );
+            p.text_in(
+                Face::Condensed,
+                30 + (zero * 732.) as i32,
+                279,
+                14,
+                "0",
+                INK2,
+            );
+        } else {
+            p.rect(Rect(34, 253, x - 34, 5), ACTIVE);
+        }
         p.rect(Rect(x - 8, 237, 16, 37), AMBER);
         p.text(24, 279, 10, &format!("{min}"), MUTED);
         p.text(731, 279, 10, &format!("{max}"), MUTED);
@@ -1302,7 +1370,11 @@ impl App {
         self.drag = None;
     }
     fn action(&mut self, a: Action) {
+        self.assignment_invalidate();
         self.navigation_dirty = true;
+        if matches!(a, Action::Nav(_)) {
+            self.macros_ui.grab = None;
+        }
         let before = self.remember_focus();
         let location = (self.tab, self.group, self.page, self.directory.clone());
         let files = self.files.clone();
@@ -1746,6 +1818,12 @@ impl App {
         self.page = 0;
     }
     fn confirm(&mut self, op: &str) {
+        if matches!(
+            op,
+            "clear_sample" | "clear_patch" | "revert_patch" | "init_perf" | "load_perf"
+        ) {
+            self.comparison = None;
+        }
         if self.device_confirm(op) {
             return;
         }
@@ -2009,6 +2087,13 @@ pub fn run() -> Result<(), String> {
         .position(|a| a == "--theme")
         .map(|i| Theme::parse(args.get(i + 1).ok_or("--theme requires light or dark")?))
         .transpose()?;
+    let macro_preview = args.iter().any(|a| a == "--macro-preview");
+    if args.iter().any(|a| a == "--nes-preview") && args.iter().any(|a| a == "--device") {
+        return Err("NES preview is desktop-only".into());
+    }
+    if macro_preview && args.iter().any(|a| a == "--device") {
+        return Err("Macro preview is desktop-only".into());
+    }
     let mut app = App::new();
     app.device = device_ui::command_line(&args)?;
     app.panel_mode = app.device.is_some() || args.iter().any(|a| a == "--panel-preview");
@@ -2019,6 +2104,11 @@ pub fn run() -> Result<(), String> {
     }
     app.sync_device_view();
     app.refresh_performance_list();
+    if macro_preview {
+        app.show_macro_preview();
+        app.panel_mode = true;
+        app.appearance.brightness = 75; // Preview only; saved preferences are unchanged.
+    }
     let mut painter = Painter::new()?;
     if let Some(i) = args.iter().position(|a| a == "--benchmark-render") {
         let frames = args
@@ -2217,7 +2307,7 @@ pub fn run() -> Result<(), String> {
         // Patch: every Patch page, opened with Shift+Patch and stepped with the
         // same chord, then the grab, strip and container states.
         app.action(Action::Nav(0));
-        app.patch_ui.page = patch_root::PLAY;
+        app.patch_ui.page = patch_root::MACROS;
         app.patch_mut().routes[0][2] = 0.4;
         app.patch_mut().routes[0][9] = 0.15;
         app.patch_mut().routes[2][0] = 0.2;
@@ -2420,6 +2510,7 @@ pub fn run() -> Result<(), String> {
         d.start()?;
         app.sync_device_view();
     }
+    app.nes_init(&sdl, &args)?;
     let mut dirty = true;
     let period = Duration::from_nanos(1_000_000_000 / 60);
     let mut deadline = Instant::now();
@@ -2439,6 +2530,9 @@ pub fn run() -> Result<(), String> {
             dirty = true;
         }
         // A running paste and the Perf root's stencils take a slice per frame.
+        if app.nes_frame() {
+            dirty = true;
+        }
         if app.perf_frame() {
             dirty = true;
         }
@@ -2517,6 +2611,7 @@ pub fn run() -> Result<(), String> {
             }
         }
         let wait = if app.device.is_some()
+            || app.nes_active()
             || matches!(app.tab, 0 | 1 | 3)
             || app.perf.files.job.is_some()
             || app.files_ui.listing.is_some()
@@ -2534,6 +2629,10 @@ pub fn run() -> Result<(), String> {
             dirty = true;
         }
         let Some(event) = event else { continue };
+        if app.nes_event(&event) {
+            dirty = true;
+            continue;
+        }
         match event {
             Event::Quit { .. } => break 'running,
             Event::Window {
@@ -2624,6 +2723,10 @@ pub fn run() -> Result<(), String> {
                     "key={} mod={keymod:?} repeat={repeat}",
                     key.name()
                 ));
+                if app.assignment_key(key, true, repeat, keymod) {
+                    dirty = true;
+                    continue;
+                }
                 if let Some(events) = app.sample_key(&key.name()) {
                     app.dispatch_panel_events(&mut painter, events);
                     dirty = true;
@@ -2778,6 +2881,25 @@ pub fn run() -> Result<(), String> {
                     _ => {}
                 }
                 dirty = true;
+            }
+            Event::KeyUp {
+                keycode:
+                    Some(
+                        key @ (Keycode::P
+                        | Keycode::LAlt
+                        | Keycode::RAlt
+                        | Keycode::LCtrl
+                        | Keycode::RCtrl
+                        | Keycode::Z
+                        | Keycode::X),
+                    ),
+                keymod,
+                repeat,
+                ..
+            } => {
+                if app.assignment_key(key, false, repeat, keymod) {
+                    dirty = true;
+                }
             }
             Event::KeyUp {
                 keycode: Some(Keycode::LShift | Keycode::RShift),

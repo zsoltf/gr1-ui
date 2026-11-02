@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+python3 ../tools/nes/build.py --output target/release
 if [[ ! -f src/device/abi.rs || ! -f src/device/defaults.json ]]; then
   python3 ../tools/bootstrap.py
 fi
@@ -13,6 +14,10 @@ if [[ "${1:-}" == "--bundle" ]]; then
   bundle_dir="$PWD/target/GR-1 UI.app"
   mkdir -p "$bundle_dir/Contents/MacOS"
   cp target/release/gr1-ui "$bundle_dir/Contents/MacOS/gr1-ui"
+  cp target/release/gr1-nes-worker "$bundle_dir/Contents/MacOS/"
+  mkdir -p "$bundle_dir/Contents/MacOS/lib" "$bundle_dir/Contents/MacOS/nes"
+  cp target/release/lib/fceumm_libretro.so "$bundle_dir/Contents/MacOS/lib/"
+  cp target/release/nes/* "$bundle_dir/Contents/MacOS/nes/"
   cat > "$bundle_dir/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

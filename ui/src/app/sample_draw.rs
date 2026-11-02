@@ -472,8 +472,18 @@ impl App {
                             + (((v - min) / (max - min)).clamp(0., 1.) * bar.2 as f32).round()
                                 as i32
                     };
-                    p.rect(bar, OUTLINE);
-                    p.rect(Rect(bar.0, bar.1, at(grab.draft) - bar.0, 2), AMBER);
+                    if *min < 0. && *max > 0. {
+                        components::draw_signed_fraction(
+                            p,
+                            bar,
+                            (grab.draft - min) / (max - min),
+                            -min / (max - min),
+                            AMBER,
+                        );
+                    } else {
+                        p.rect(bar, OUTLINE);
+                        p.rect(Rect(bar.0, bar.1, at(grab.draft) - bar.0, 2), AMBER);
+                    }
                     p.rect(Rect(at(grab.original) - 1, bar.1 - 3, 2, 8), INK);
                 }
                 Kind::Choice(options) => {
