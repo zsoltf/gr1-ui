@@ -85,7 +85,8 @@ def main():
     shutil.copyfile(ROOT / 'tools/nes/bridge.c', output / 'nes/bridge.c')
     shutil.copyfile(ROOT / 'tools/nes/ppu-palette-cache.patch',
                     output / 'nes/ppu-palette-cache.patch')
-    shutil.copyfile(source / 'COPYING', output / 'nes/COPYING')
+    # FCEUmm names its licence 'Copying'; Linux file systems match case exactly.
+    shutil.copyfile(source / 'Copying', output / 'nes/COPYING')
     print(f'FCEUmm {REVISION[:7]}: isolated worker and core built in {output}')
 
 
