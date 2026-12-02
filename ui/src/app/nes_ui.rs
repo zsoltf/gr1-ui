@@ -1,4 +1,6 @@
 //! Dedicated game view; the synth's patch/sample and ordinary navigation survive.
+#[path = "sound_tool.rs"]
+mod sound_tool;
 #[cfg(test)]
 #[path = "nes_tests.rs"]
 mod tests;
@@ -61,6 +63,12 @@ pub(super) struct NesUi {
     last_saved: Option<PathBuf>,
     audio_baseline: (u32, u32),
     show_help: bool,
+    tool: bool,
+    sound: nes::sound::Sound,
+    sound_sent: Option<nes::sound::Sound>,
+    sound_channel: usize,
+    sound_focus: usize,
+    pub(super) sound_grab: Option<nes::sound::Sound>,
 }
 impl Default for NesUi {
     fn default() -> Self {
@@ -81,10 +89,32 @@ impl Default for NesUi {
             last_saved: None,
             audio_baseline: (0, 0),
             show_help: true,
+            tool: false,
+            sound: Default::default(),
+            sound_sent: None,
+            sound_channel: 0,
+            sound_focus: 0,
+            sound_grab: None,
         }
     }
 }
 impl App {
+    pub(super) fn nes_context(&self) -> String {
+        if !self.nes_ui.playing {
+            format!("nes:library:{}", self.nes_ui.focus)
+        } else if self.nes_ui.tool {
+            format!(
+                "nes:sound:channel{}:field{}:grab{}:{:?}",
+                self.nes_ui.sound_channel,
+                self.nes_ui.sound_focus,
+                self.nes_ui.sound_grab.is_some(),
+                self.nes_ui.sound
+            )
+            .replace(' ', "")
+        } else {
+            "nes:game".into()
+        }
+    }
     pub(super) fn nes_active(&self) -> bool {
         self.assignment_input().game.active.load(Acquire)
     }
@@ -118,6 +148,12 @@ impl App {
         if args.iter().any(|a| a == "--nes-preview") || args.iter().any(|a| a == "--nes-rom") {
             self.nes_enter()?;
             let path = value("--nes-rom")?;
+            self.nes_ui.tool = path.is_none();
+            self.assignment_input()
+                .game
+                .sound_tool
+                .store(self.nes_ui.tool, Release);
+            self.nes_send(Command::Sound(self.nes_ui.sound));
             self.nes_send(Command::Load(path));
             self.nes_ui.playing = true;
         }
@@ -234,7 +270,7 @@ impl App {
             true
         }
     }
-    fn nes_exit(&mut self) {
+    pub(super) fn nes_exit(&mut self) {
         self.nes_send(Command::Stop);
         self.assignment_input().game.active.store(false, Release);
         self.assignment_input().game.clear();
@@ -242,6 +278,11 @@ impl App {
             monitor.active.store(false, Release);
         }
         self.nes_ui.playing = false;
+        self.nes_ui.sound_grab = None;
+        self.assignment_input()
+            .game
+            .sound_tool
+            .store(false, Release);
         self.assignment_invalidate();
         self.navigation_dirty = true;
         self.device_context();
@@ -285,7 +326,13 @@ impl App {
                 .checked_sub(1)
                 .and_then(|i| self.nes_ui.view.roms.get(i))
                 .cloned();
+            let tool = path.is_none();
+            self.nes_send(Command::Sound(self.nes_ui.sound));
             if self.nes_send(Command::Load(path)) {
+                self.nes_ui.tool = tool;
+                self.nes_ui.sound_sent = None;
+                self.nes_ui.sound_grab = None;
+                self.assignment_input().game.sound_tool.store(tool, Release);
                 self.nes_ui.playing = true;
                 self.nes_ui.error = None;
             }
@@ -302,7 +349,7 @@ impl App {
         )
     }
     fn use_capture(&mut self) {
-        if self.nes_ui.view.recording || self.nes_ui.view.pending {
+        if self.nes_ui.view.recording || self.nes_ui.view.pending || self.nes_ui.view.saving {
             self.nes_ui.error = Some("Save the current take before using a capture".into());
             return;
         }
@@ -313,13 +360,20 @@ impl App {
             self.nes_ui.error = Some("Captured WAV is no longer available".into());
             return;
         }
+        self.nes_exit();
+        self.confirm_capture(path);
+    }
+    pub(super) fn confirm_capture(&mut self, path: PathBuf) {
+        if !path.is_file() {
+            self.error("Captured WAV is no longer available");
+            return;
+        }
         let context = self.capture_context();
         let name = path.file_name().unwrap().to_string_lossy();
         let lines = vec![
             format!("Use {name}"),
             format!("in preset {:02}: {}", context.3 + 1, self.patch().name),
         ];
-        self.nes_exit();
         self.files_ui
             .layers
             .push(overlay::Layer::Confirm(overlay::Confirm {
@@ -358,6 +412,7 @@ impl App {
             && self.nes_ui.view.saved.is_some()
             && !self.nes_ui.view.recording
             && !self.nes_ui.view.pending
+            && !self.nes_ui.view.saving
         {
             self.use_capture();
             return;
@@ -378,12 +433,24 @@ impl App {
             }
         }
         if commands & nes::BACK != 0 {
+            if self.nes_ui.playing && self.nes_ui.tool && self.nes_ui.sound_grab.is_some() {
+                self.sound_cancel();
+                return;
+            }
             self.nes_exit();
             return;
         }
         if commands & nes::LIBRARY != 0 {
             self.nes_send(Command::Stop);
             self.nes_ui.playing = false;
+            self.nes_ui.sound_grab = None;
+            self.assignment_input()
+                .game
+                .sound_tool
+                .store(false, Release);
+        }
+        if commands & nes::ACCEPT != 0 && self.nes_ui.playing && self.nes_ui.tool {
+            self.sound_select();
         }
         if commands & nes::CAPTURE != 0 && (self.nes_ui.playing || self.nes_ui.view.pending) {
             self.nes_send(Command::Capture);
@@ -427,8 +494,15 @@ impl App {
             return false;
         }
         let delta = self.assignment_input().game.encoder.swap(0, AcqRel);
-        if !self.nes_ui.playing && delta != 0 {
-            self.nes_move(delta);
+        if delta != 0 {
+            if self.nes_ui.playing && self.nes_ui.tool {
+                self.sound_turn(delta);
+            } else if !self.nes_ui.playing {
+                self.nes_move(delta);
+            }
+        }
+        if self.nes_ui.playing && self.nes_ui.tool {
+            self.sound_frame();
         }
         let commands = self.assignment_input().game.commands.swap(0, AcqRel);
         self.nes_command(commands);
@@ -448,12 +522,21 @@ impl App {
         if !self.nes_active() {
             return false;
         }
-        if !self.nes_ui.playing && event.action == 5 {
-            self.nes_move(event.value as i8 as i32);
+        match event.action {
+            5 if self.nes_ui.playing && self.nes_ui.tool => {
+                self.sound_turn(event.value as i8 as i32)
+            }
+            5 if !self.nes_ui.playing => self.nes_move(event.value as i8 as i32),
+            7 => self.nes_command(nes::ACCEPT),
+            14 => self.nes_command(nes::BACK),
+            _ => {}
         }
         true // All ordinary synth GUI actions remain suspended during the game.
     }
     pub(super) fn nes_event(&mut self, event: &Event) -> bool {
+        if self.nes_active() && self.nes_ui.playing && self.nes_ui.tool && self.sound_event(event) {
+            return true;
+        }
         match *event {
             Event::ControllerDeviceAdded { which, .. } | Event::JoyDeviceAdded { which, .. } => {
                 self.nes_add_pad(which);
@@ -757,7 +840,7 @@ impl App {
         p.clear();
         let view = &self.nes_ui.view;
         if !self.nes_ui.playing {
-            p.text_in(Face::Bold, 24, 20, 30, "NES / Game sampler", INK);
+            p.text_in(Face::Bold, 24, 20, 28, "NES / Game sampler", INK);
             p.text_in(Face::Regular, 24, 60, 18, "Select a game", INK2);
             let rows = 1 + view.roms.len() + 2 * usize::from(view.saved.is_some());
             let top = self.nes_ui.focus.saturating_sub(5);
@@ -769,7 +852,7 @@ impl App {
                     p.border(r, BLUE);
                 }
                 let name = if row == 0 {
-                    "Sound playground  /  built in".into()
+                    "Sound tool  /  built in".into()
                 } else if row <= view.roms.len() {
                     view.roms[row - 1]
                         .file_name()
@@ -789,14 +872,18 @@ impl App {
                             .to_string_lossy()
                     )
                 };
-                p.fit_in(Face::Regular, 32, y + 6, 21, 732, &name, INK);
+                p.fit_in(Face::Regular, 32, y + 6, 20, 732, &name, INK);
             }
             p.text_in(
                 Face::Condensed,
                 24,
                 400,
                 18,
-                "ROMs: Internal / nes  or  USB / nes",
+                if view.saving {
+                    "Saving take..."
+                } else {
+                    "ROMs: Internal / nes  or  USB / nes"
+                },
                 INK2,
             );
             p.text_in(
@@ -807,6 +894,8 @@ impl App {
                 "Select: play    Escape: synth    Save: capture during play",
                 INK2,
             );
+        } else if self.nes_ui.tool {
+            self.draw_sound_tool(p);
         } else {
             let compact = !self.nes_ui.show_help;
             let (left, width) = if compact { (80, 640) } else { (0, 512) };
@@ -830,7 +919,7 @@ impl App {
                 p.text_in(Face::Condensed, 8, 433, 16, "Patch", INK2);
                 p.text_in(Face::Condensed, 8, 453, 16, "Help", INK2);
                 if view.recording {
-                    p.text_in(Face::Bold, 8, 12, 19, "REC", RED);
+                    p.text_in(Face::Bold, 8, 12, 18, "REC", RED);
                     p.text_in(
                         Face::Condensed,
                         8,
@@ -845,14 +934,16 @@ impl App {
                 } else if view.paused {
                     p.text_in(Face::Condensed, 8, 12, 16, "Paused", INK2);
                 }
-                if view.saved.is_some() && !view.recording && !view.pending {
+                if view.saved.is_some() && !view.recording && !view.pending && !view.saving {
                     p.text_in(Face::Condensed, 726, 433, 16, "Sample", BLUE);
                     p.text_in(Face::Condensed, 726, 453, 16, "Use take", BLUE);
                 }
             } else {
                 p.text_in(Face::Bold, 532, 16, 24, "NES sampler", INK);
-                p.fit_in(Face::Condensed, 532, 51, 19, 248, &view.title, INK2);
-                let status = if view.pending {
+                p.fit_in(Face::Condensed, 532, 51, 18, 248, &view.title, INK2);
+                let status = if view.saving {
+                    "Saving take..."
+                } else if view.pending {
                     "Save needs retry"
                 } else if view.recording && view.paused {
                     "Capture paused"
@@ -869,7 +960,7 @@ impl App {
                     Face::Bold,
                     532,
                     90,
-                    22,
+                    20,
                     status,
                     if view.recording { RED } else { INK },
                 );
@@ -877,7 +968,7 @@ impl App {
                     Face::Bold,
                     532,
                     123,
-                    30,
+                    28,
                     &format!(
                         "{:.1} s",
                         view.samples as f32 / crate::nes_audio::RATE as f32
@@ -893,7 +984,11 @@ impl App {
                     "Bank 1/2: Up/Down   3/4: B/A",
                     "Slider: Left / Right",
                     "Save: capture / save",
-                    "Play: pause   Load: games",
+                    if view.paused {
+                        "Play: resume   Load: games"
+                    } else {
+                        "Play: pause   Load: games"
+                    },
                     "Esc: synth   Patch: hide help",
                 ]
                 .iter()
@@ -903,7 +998,7 @@ impl App {
                         Face::Condensed,
                         532,
                         190 + n as i32 * 19,
-                        17,
+                        16,
                         248,
                         line,
                         INK2,
@@ -938,7 +1033,7 @@ impl App {
                     Face::Condensed,
                     532,
                     366,
-                    17,
+                    16,
                     &format!("USB gamepads: {}", self.nes_ui.pads.len()),
                     INK2,
                 );
@@ -946,7 +1041,7 @@ impl App {
                     Face::Condensed,
                     532,
                     389,
-                    17,
+                    16,
                     &if view.fps == 0. && view.running && !view.paused {
                         "NES measuring fps".into()
                     } else {
@@ -976,7 +1071,7 @@ impl App {
                     Face::Condensed,
                     532,
                     412,
-                    17,
+                    16,
                     248,
                     &text,
                     if health.is_some_and(|(g, d)| g != 0 || d != 0) {
@@ -986,17 +1081,17 @@ impl App {
                     },
                 );
                 if let Some(path) = &view.saved {
-                    if !view.recording && !view.pending {
+                    if !view.recording && !view.pending && !view.saving {
                         let r = Rect(532, 432, 248, 25);
                         p.round_rect(r, 4, BLUE_WASH);
                         p.border(r, BLUE);
-                        p.fit_in(Face::Bold, 540, 435, 17, 232, "Sample: use capture", BLUE);
+                        p.fit_in(Face::Bold, 540, 435, 16, 232, "Sample: use capture", BLUE);
                     } else {
                         p.fit_in(
                             Face::Condensed,
                             532,
                             435,
-                            17,
+                            16,
                             248,
                             &format!("Saved {}", path.file_name().unwrap().to_string_lossy()),
                             BLUE,
@@ -1008,7 +1103,7 @@ impl App {
                         Face::Condensed,
                         532,
                         459,
-                        15,
+                        16,
                         "Desktop NES / synth simulated",
                         INK3,
                     );
@@ -1017,7 +1112,7 @@ impl App {
         }
         if let Some(error) = view.error.as_ref().or(self.nes_ui.error.as_ref()) {
             p.rect(Rect(12, 444, 776, 32), WELL);
-            p.fit_in(Face::Bold, 22, 450, 17, 756, error, RED);
+            p.fit_in(Face::Bold, 22, 450, 16, 756, error, RED);
         }
     }
 }

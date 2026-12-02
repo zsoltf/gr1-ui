@@ -539,10 +539,11 @@ impl App {
         }
         match &mut self.device {
             Some(d) => {
-                d.clipboard = keys
+                let paths = keys
                     .iter()
                     .map(|k| d.directory.join(k.trim_end_matches('/')))
                     .collect();
+                d.set_clipboard(paths);
             }
             None => {
                 self.clipboard = keys
@@ -560,8 +561,14 @@ impl App {
         }
         self.sync_device_view();
         self.notify(&match keys.as_slice() {
-            [one] => format!("Copied {}", one.trim_end_matches('/')),
-            many => format!("Copied {} items", many.len()),
+            [one] => format!(
+                "Copied {}. Press Copy in a folder to paste",
+                one.trim_end_matches('/')
+            ),
+            many => format!(
+                "Copied {} items. Press Copy in a folder to paste",
+                many.len()
+            ),
         });
     }
     /// Start the confirmed paste; it runs a slice per frame (perf_frame).
@@ -659,7 +666,7 @@ impl App {
             self.perf.files.job = None;
             match &mut self.device {
                 Some(d) => {
-                    d.clipboard.clear();
+                    d.set_clipboard(Vec::new());
                 }
                 None => self.clipboard.clear(),
             }
@@ -747,7 +754,7 @@ impl App {
             let name = perf.rsplit('/').next().unwrap_or_default().to_string();
             self.perf_ask(
                 vec![format!("Load {name}"), "as the working performance".into()],
-                if self.patches.iter().any(|p| p.dirty) {
+                if self.working_unsaved() {
                     "Unsaved changes to the working performance are lost."
                 } else {
                     "The working performance is replaced."

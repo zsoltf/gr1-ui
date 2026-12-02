@@ -20,6 +20,7 @@ pub(super) const SYSTEM: usize = 4;
 pub(super) const SCREEN_ID: i32 = 5;
 /// Fields inside a part row, in turn order.
 pub(super) const PART_FIELDS: usize = 4;
+const PART_ORDER: [usize; PART_FIELDS] = [0, 3, 1, 2];
 /// Entering a part row lands on Level, the field journey J5 edits first.
 const PART_LEVEL: usize = 2;
 pub(super) const BRIGHTNESS: [u8; 5] = [10, 25, 50, 75, 100];
@@ -65,6 +66,8 @@ pub(super) struct Grab {
 /// What a sheet item does.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Do {
+    /// Ask to install this update file.
+    InstallUpdate(std::path::PathBuf),
     LoadSlot(usize),
     SaveSlot(usize),
     /// The imported working performance: the Save sheet picks a slot.
@@ -129,6 +132,7 @@ pub(super) enum Verb {
     Delete(Vec<String>),
     Paste,
     LoadPerfPath(String),
+    InstallUpdate(std::path::PathBuf),
 }
 
 pub(super) struct Ask {
@@ -210,7 +214,6 @@ pub(super) struct PerfRoot {
     pub part_fields: [Option<usize>; 4],
     /// System: the focused field and the first visible row.
     pub system: usize,
-    pub system_top: usize,
     pub files: super::perf_files::FilesPage,
     /// Saved-performance second lines by slot: (modified, preset count).
     pub slot_info: HashMap<usize, (String, usize)>,
@@ -230,13 +233,14 @@ impl App {
     /// Shift+Perf: open the root at its last page and field; again while it is
     /// open, the next page .
     pub(super) fn open_perf_root(&mut self, advance: bool) {
+        self.chain_leave();
         let was_open = self.tab == 4;
         self.perf_release();
         self.live = None;
         self.modal = None;
         self.panel_sidebar = false;
         self.list_action_origin = None;
-        self.page_return = None;
+        self.page_return.clear();
         if was_open && advance {
             self.perf.page = (self.perf.page + 1) % PAGES.len();
             self.perf_enter_page();
@@ -253,7 +257,7 @@ impl App {
             self.files_ui.listing.as_ref().map(|l| &l.target),
             Some(super::listing::Target::Files { .. })
         ) {
-            self.cancel_listing();
+            self.drop_listing();
         }
         self.perf.layers.clear();
         self.perf.grab = None;
@@ -282,7 +286,7 @@ impl App {
             FILES => {
                 self.perf_files_relist();
                 if !self.perf.files.at_locations && self.files_ui.listing.is_none() {
-                    self.refresh_files_listing();
+                    self.list_files_folder(false);
                 }
             }
             SYSTEM => self.perf_read_free(),
@@ -465,7 +469,9 @@ impl App {
             PRESETS => self.perf.cell = (self.perf.cell as i32 + delta).clamp(0, 31) as usize,
             PARTS => match self.perf.inside {
                 Some(field) => {
-                    let next = (field as i32 + delta).clamp(0, PART_FIELDS as i32 - 1) as usize;
+                    let at = PART_ORDER.iter().position(|f| *f == field).unwrap_or(0);
+                    let next =
+                        PART_ORDER[(at as i32 + delta).clamp(0, PART_FIELDS as i32 - 1) as usize];
                     self.perf.inside = Some(next);
                     self.perf.part_fields[self.perf.part_row - 1] = Some(next);
                 }
@@ -710,6 +716,28 @@ impl App {
             return;
         }
         let Some(grab) = self.perf.grab else {
+            if self.perf.layers.is_empty() && !self.perf.strip {
+                let field = match self.perf.page {
+                    PARTS if self.perf.part_row > 0 => Some(part_field(
+                        self.perf.part_row - 1,
+                        self.perf
+                            .inside
+                            .or(self.perf.part_fields[self.perf.part_row - 1])
+                            .unwrap_or(PART_LEVEL),
+                    )),
+                    SYSTEM => self.perf_system_fields().get(self.perf.system).copied(),
+                    _ => None,
+                };
+                if let Some(field) = field {
+                    if let FieldKind::Number { min, max, step } = self.perf_field_kind(field) {
+                        let next = min + (max - min) * value as f32 / 255.;
+                        self.perf_field_apply(
+                            field,
+                            ((next / step).round() * step).clamp(min, max),
+                        );
+                    }
+                }
+            }
             return;
         };
         let (min, max, step) = match self.perf_field_kind(grab.field) {
@@ -781,6 +809,11 @@ impl App {
             }
             Verb::Delete(paths) => self.perf_files_delete(&paths),
             Verb::Paste => self.perf_files_paste(),
+            Verb::InstallUpdate(file) => self.queue(
+                "Installing update. Keep the GR-1 powered on".into(),
+                super::overlay::Verb::InstallUpdate(file),
+                None,
+            ),
             Verb::LoadPerfPath(path) => {
                 self.queue(
                     "Loading performance".into(),
@@ -900,7 +933,12 @@ impl App {
                     step: *step,
                 },
             },
-            Field::Appearance => FieldKind::Choice(vec!["Light".into(), "Dark".into()]),
+            Field::Appearance => FieldKind::Choice(
+                crate::appearance::Theme::CHOICES
+                    .iter()
+                    .map(|t| t.label().to_string())
+                    .collect(),
+            ),
             Field::Brightness => {
                 FieldKind::Choice(BRIGHTNESS.iter().map(|b| format!("{b}%")).collect())
             }
@@ -927,10 +965,10 @@ impl App {
     pub(super) fn perf_field_value(&self, field: Field) -> f32 {
         match field {
             Field::Setting(i) => self.value(&self.catalog[i]),
-            Field::Appearance => match self.appearance.theme {
-                crate::appearance::Theme::White => 0.,
-                crate::appearance::Theme::Dark => 1.,
-            },
+            Field::Appearance => crate::appearance::Theme::CHOICES
+                .iter()
+                .position(|t| *t == self.appearance.theme)
+                .unwrap_or(0) as f32,
             Field::Brightness => BRIGHTNESS
                 .iter()
                 .position(|b| *b >= self.appearance.brightness)
@@ -996,7 +1034,8 @@ impl App {
         self.perf_grab_set(value);
     }
     /// Numbers reach the engine at once; choices only show in amber until
-    /// Select, except Brightness, whose screen dims while turning (4.8).
+    /// Select, except Brightness, whose screen dims while turning (4.8), and
+    /// Appearance, which restyles the screen while turning; both save on Select.
     fn perf_grab_set(&mut self, value: f32) {
         let Some(grab) = self.perf.grab.as_mut() else {
             return;
@@ -1007,6 +1046,9 @@ impl App {
             (Field::Brightness, _) => {
                 self.appearance.brightness = BRIGHTNESS[value as usize];
             }
+            (Field::Appearance, _) => {
+                self.appearance.theme = crate::appearance::Theme::CHOICES[value as usize];
+            }
             (_, FieldKind::Number { .. }) => self.perf_field_apply(field, value),
             _ => {}
         }
@@ -1016,18 +1058,23 @@ impl App {
         let Some(grab) = self.perf.grab.take() else {
             return;
         };
-        if grab.value != grab.original || grab.field == Field::Brightness {
+        if grab.value != grab.original
+            || matches!(grab.field, Field::Brightness | Field::Appearance)
+        {
             self.perf_field_apply(grab.field, grab.value);
         }
     }
     /// Escape restores the value from the moment of the grab.
-    fn perf_restore(&mut self) {
+    pub(super) fn perf_restore(&mut self) {
         let Some(grab) = self.perf.grab.take() else {
             return;
         };
         match (grab.field, self.perf_field_kind(grab.field)) {
             (Field::Brightness, _) => {
                 self.appearance.brightness = BRIGHTNESS[grab.original as usize];
+            }
+            (Field::Appearance, _) => {
+                self.appearance.theme = crate::appearance::Theme::CHOICES[grab.original as usize];
             }
             (_, FieldKind::Number { .. }) if grab.value != grab.original => {
                 self.perf_field_apply(grab.field, grab.original)
@@ -1036,16 +1083,13 @@ impl App {
         }
     }
     /// Write a field through the existing state paths.
-    fn perf_field_apply(&mut self, field: Field, value: f32) {
+    pub(super) fn perf_field_apply(&mut self, field: Field, value: f32) {
         match field {
             Field::Setting(i) => self.set(i, value),
             Field::Appearance => {
-                let theme = if value > 0.5 {
-                    crate::appearance::Theme::Dark
-                } else {
-                    crate::appearance::Theme::White
-                };
-                self.action(Action::Theme(theme));
+                self.action(Action::Theme(
+                    crate::appearance::Theme::CHOICES[value as usize],
+                ));
             }
             Field::Brightness => {
                 self.action(Action::Brightness(BRIGHTNESS[value as usize]));
@@ -1076,10 +1120,16 @@ impl App {
                 let text = self.perf_field_text(Field::Disk, 0.);
                 self.notify(&text);
             }
-            Field::Firmware => self.notify(match &self.device {
-                Some(_) => "Engine firmware 3.4.4 (official); interface built from this repository",
-                None => "Firmware 3.4.4 target; desktop demo engine",
-            }),
+            Field::Firmware => match self.device.as_ref().map(|d| d.update_files()) {
+                Some(files) if files.is_empty() => {
+                    let v = self.phoenix_version();
+                    self.notify(&format!(
+                        "{v}. No update on USB: put a gr1_firmware_*.tgz at the stick's root"
+                    ))
+                }
+                Some(files) => self.perf_offer_updates(files),
+                None => self.notify("GR-1 Phoenix 0.2; desktop demo, engine target 3.4.4"),
+            },
             Field::Reset => self.perf_ask(
                 vec!["Reset device settings".into()],
                 "Saved patches, performances and samples stay.",
@@ -1097,6 +1147,105 @@ impl App {
             _ => {}
         }
     }
+    /// How an update file reads: its Phoenix build or official firmware.
+    fn update_name(&self, file: &std::path::Path) -> String {
+        use crate::device::firmware;
+        let name = file
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let installed = self.device.as_ref().and_then(|d| d.installed_revision());
+        match (firmware::phoenix_revision(&name), firmware::version(&name)) {
+            (Some(rev), _) if installed.as_deref().is_some_and(|i| rev.starts_with(i)) => {
+                format!("Phoenix {} (installed)", &rev[..7])
+            }
+            (Some(rev), _) => format!("Phoenix {}", &rev[..7]),
+            (None, Some((a, b, c))) => format!("Official firmware {a}.{b}.{c}"),
+            (None, None) => name,
+        }
+    }
+    /// While an update installs, the whole screen says so.
+    pub(super) fn draw_install_notice(&self, p: &mut Painter) {
+        let Some(super::overlay::Pending {
+            verb: super::overlay::Verb::InstallUpdate(file),
+            ..
+        }) = &self.files_ui.pending
+        else {
+            return;
+        };
+        components::draw_notice(
+            p,
+            &format!("Installing {}", self.update_name(file)),
+            &[
+                "Keep the GR-1 powered on",
+                "It restarts by itself when the update is installed.",
+            ],
+        );
+    }
+    /// One update asks to install; several open a list to pick from.
+    pub(super) fn perf_offer_updates(&mut self, files: Vec<std::path::PathBuf>) {
+        if let [file] = &files[..] {
+            self.perf_ask_install(file.clone());
+            return;
+        }
+        let items = files
+            .into_iter()
+            .map(|file| Item {
+                label: self.update_name(&file),
+                keycap: None,
+                destructive: false,
+                act: Do::InstallUpdate(file),
+            })
+            .collect();
+        self.perf_sheet("Install update".into(), items);
+    }
+    pub(super) fn perf_ask_install(&mut self, file: std::path::PathBuf) {
+        let installed = match self.device.as_ref().and_then(|d| d.installed_revision()) {
+            Some(rev) => format!("Installed: Phoenix {rev}"),
+            None => "Installed: Phoenix".into(),
+        };
+        let name = self.update_name(&file);
+        let official = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| crate::device::firmware::phoenix_revision(n).is_none());
+        self.perf_ask(
+            vec![format!("Install {name}"), installed],
+            if official {
+                "This replaces Phoenix with the original GR-1 interface. The GR-1 restarts when it finishes."
+            } else {
+                "The GR-1 restarts when it finishes. Keep it powered on."
+            },
+            "Install",
+            "",
+            Verb::InstallUpdate(file),
+        );
+    }
+    /// At startup, offer a Phoenix update file on the stick, unless it is this
+    /// build. Official firmware is only offered from System > Firmware.
+    pub(super) fn offer_update_at_startup(&mut self) {
+        let Some(d) = &self.device else { return };
+        let installed = d.installed_revision();
+        let files: Vec<_> = d
+            .update_files()
+            .into_iter()
+            .filter(|f| {
+                let name = f
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                match (crate::device::firmware::phoenix_revision(&name), &installed) {
+                    (None, _) => false,
+                    (Some(rev), Some(i)) => !rev.starts_with(i.as_str()),
+                    (Some(_), None) => true,
+                }
+            })
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        self.perf.page = SYSTEM;
+        self.open_perf_root(false);
+        self.perf_offer_updates(files);
+    }
     pub(super) fn perf_read_free(&mut self) {
         self.perf.free = Some(match &self.device {
             Some(d) => d.free_bytes(),
@@ -1105,30 +1254,32 @@ impl App {
     }
 
     /// The System page's fields in order, with their section names.
-    pub(super) fn perf_system_rows(&self) -> Vec<(&'static str, Vec<Field>)> {
-        let section = |group: &str| -> Vec<Field> {
-            self.catalog
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.page == "System" && s.group == group)
-                .map(|(i, _)| Field::Setting(i))
-                .collect()
-        };
-        let mut device = section("Device");
-        device.extend([Field::Disk, Field::Firmware, Field::Reset, Field::Shutdown]);
-        vec![
-            ("Display", vec![Field::Appearance, Field::Brightness]),
-            ("Controls", section("Controls")),
-            ("MIDI", section("MIDI")),
-            ("Audio", section("Audio")),
-            ("Device", device),
-        ]
-    }
+
     pub(super) fn perf_system_fields(&self) -> Vec<Field> {
-        self.perf_system_rows()
+        let item = |id: &str| Field::Setting(self.setting_index(id));
+        let mut fields = vec![Field::Appearance, Field::Brightness];
+        fields.extend(
+            [
+                "pickup",
+                "direct_shift",
+                "adsr_mode",
+                "menu_slider",
+                "invert",
+                "mpe",
+                "bend",
+                "cc_cv",
+                "cc_vis",
+                "precision",
+                "stop_grains",
+                "dsp",
+                "samba",
+                "leds",
+            ]
             .into_iter()
-            .flat_map(|(_, fields)| fields)
-            .collect()
+            .map(item),
+        );
+        fields.extend([Field::Disk, Field::Firmware, Field::Reset, Field::Shutdown]);
+        fields
     }
 
     /// Desktop keys while the root or its confirmation is active: they stand
@@ -1161,5 +1312,58 @@ pub(super) fn part_field(part: usize, index: usize) -> Field {
         1 => Field::PartPreset(part),
         2 => Field::PartLevel(part),
         _ => Field::PartChannel(part),
+    }
+}
+
+#[cfg(test)]
+mod install_notice_tests {
+    use super::super::panel_tests::Panel;
+
+    #[test]
+    fn installing_fills_the_screen_with_a_notice() {
+        let mut p = Panel::new();
+        p.app.files_ui.pending = Some(super::super::overlay::Pending {
+            label: String::new(),
+            verb: super::super::overlay::Verb::InstallUpdate(
+                "/media/usb/.usb0/gr1_firmware_3.4.4_ui_209bf76.tgz".into(),
+            ),
+            name: None,
+        });
+        p.app.render(&mut p.painter);
+        if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
+            p.painter
+                .png(&std::path::PathBuf::from(dir).join("install-notice.png"))
+                .unwrap();
+        }
+        let at =
+            |p: &Panel| p.painter.pixels[(240 * 800 + 400) * 4..(240 * 800 + 400) * 4 + 3].to_vec();
+        let before = at(&p);
+        p.app.files_ui.pending = None;
+        p.app.render(&mut p.painter);
+        assert_ne!(before, at(&p), "the notice covers the middle");
+    }
+}
+
+#[cfg(test)]
+mod unsaved_module_tests {
+    use super::super::overlay::{DataKind, Layer};
+    use super::super::panel_tests::Panel;
+
+    #[test]
+    fn module_changes_mark_the_performance_unsaved_and_save_offers_it() {
+        let mut p = Panel::new();
+        assert!(!p.app.performance_edited());
+        assert!(!p.app.working_unsaved());
+        let mut shared = p.app.shared.clone();
+        shared.sound.set("rings_structure", 43.).unwrap();
+        p.app.write_shared(shared);
+        assert!(p.app.performance_edited(), "a Resonate change is unsaved");
+        assert!(p.app.working_unsaved());
+        assert!(p.app.perf_working_caption().ends_with(" · unsaved"));
+        p.app.open_save_sheet(DataKind::Patch);
+        match p.app.files_ui.layers.last() {
+            Some(Layer::Save(s)) => assert_eq!(s.kind, DataKind::Perf),
+            _ => panic!("Save opened no sheet"),
+        }
     }
 }

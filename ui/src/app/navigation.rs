@@ -2,7 +2,32 @@
 use super::*;
 
 impl App {
+    /// Leave every navigation layer; Escape semantics restore unfinished edits.
+    pub(super) fn exit_to_waveform(&mut self) {
+        self.cancel_resonate_performance();
+        self.assignment_exit();
+        self.patch_restore();
+        self.cancel_grab();
+        self.perf_restore();
+        if self.nes_active() {
+            self.nes_exit();
+        }
+        self.drop_listing();
+        self.close_overlay();
+        self.perf_release();
+        self.motion_ui.armed = None;
+        self.motion_ui.held = None;
+        self.motion_ui.actions = None;
+        self.motion_ui.learn = None;
+        self.motion_ui.route_grab = None;
+        self.consume_assignment_escape();
+        self.audio_ui.instance = None;
+        self.action(Action::Nav(0));
+    }
     pub(super) fn focus_context(&self) -> String {
+        if self.nes_active() {
+            return self.nes_context();
+        }
         if self.tab == 4 {
             return self.perf_context();
         }
@@ -161,8 +186,7 @@ impl App {
             }
             let r = hit.r;
             if r.2 > 4 && r.3 > 4 {
-                p.border(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), AMBER);
-                p.border(Rect(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4), AMBER);
+                super::rack::brackets(p, r, VALUE_FOCUS);
             }
         }
     }
@@ -223,7 +247,7 @@ impl App {
         }
         let before = self.remember_focus();
         self.menu_root = root;
-        self.page_return = None;
+        self.page_return.clear();
         self.tab = match root {
             0 => 1,
             1 => 3,
@@ -245,6 +269,9 @@ impl App {
         self.device_context();
     }
     pub(super) fn panel_turn(&mut self, delta: i32) {
+        if self.main_quick_turn(delta) {
+            return;
+        }
         if delta == 0 {
             return;
         }
@@ -262,6 +289,9 @@ impl App {
         // In the main native screen, the engine owns last-control fine adjustment and part focus.
     }
     pub(super) fn panel_press(&mut self) {
+        if self.main_quick_select() {
+            return;
+        }
         if matches!(self.modal, Some(Modal::Edit { index, .. }) if matches!(self.catalog[index].kind, Kind::Number { .. }))
         {
             self.action(Action::Apply);
@@ -293,6 +323,28 @@ impl App {
         if let Some(edit) = self.live {
             let (lo, hi, step) = self.target_range(edit.target);
             self.write_live(((lo + (hi - lo) * value as f32 / 255.) / step).round() * step);
+        } else if self.modal.is_none() && !self.overlay_active() {
+            let setting = self.focus.and_then(|i| self.hits.get(i)).and_then(|h| {
+                if let Action::Edit(index) = h.a {
+                    Some(index)
+                } else {
+                    None
+                }
+            });
+            if let Some(index) = setting {
+                if let Kind::Number { min, max, step, .. } = self.catalog[index].kind {
+                    if self.catalog[index].id != "sample_size" {
+                        let next = min + (max - min) * value as f32 / 255.;
+                        self.set(index, ((next / step).round() * step).clamp(min, max));
+                        self.touched(LiveTarget::Setting(index));
+                        return;
+                    }
+                }
+            }
+            let candidates = self.eligible_hits();
+            if !candidates.is_empty() {
+                self.focus_hit(candidates[(candidates.len() - 1) * value as usize / 255]);
+            }
         } else {
             let candidates = self.eligible_hits();
             if !candidates.is_empty() {

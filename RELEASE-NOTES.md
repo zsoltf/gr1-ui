@@ -1,49 +1,54 @@
-# GR-1 UI 0.2.0-rc.1 (unreleased)
+# GR-1 Phoenix 0.2
 
-Four performance macros add relative movement to your patch, with hands-on
-mapping and an independent LFO for each macro.
+GR-1 Phoenix continues the GR-1 UI project and is released as a preview while
+it is tested. The original GR-1 granular engine, the firmware 3.4.4 target and
+saved data are retained.
 
-- Macros is the first Patch tab. Each macro controls up to four destinations;
-  target names and large LFO plots keep the movement visible.
-- Press Patch on the Macros page to map actual knobs without changing their
-  base settings. Press Patch again to keep, or Escape to cancel.
-- Press Perf to play the four macros with the A/D/S/R sliders. Values respond
-  on movement; the compact strip keeps all four parts visible. Perf or Escape
-  returns the sliders to their envelope roles with directional pickup arrows.
-- Select during mapping switches the whole macro between unipolar and bipolar.
-  The same Polarity choice is directly available in Routes.
-  Signed controls show a center zero and fill in either direction.
-- Consistent graphical pickup arrows replace text chevrons after mapping.
-- Each macro has its own optional Sine, Triangle, Ramp up, Ramp down, Square or
-  Random LFO. Random repeats eight held values per cycle; Regenerate creates
-  a new sequence, and its seed saves with the patch.
-- Hold either native LFO's DEST and turn a supported knob to assign its amount.
-  Ordinary DEST taps still cycle. Unsupported controls are ignored quietly.
-- Same-sample A/B comparison keeps two temporary versions of patch settings.
-- Clearer modulation routes and a more visible DSP percentage, rail and peak.
-- Hidden NES mode includes an original sound playground, panel and USB-gamepad
-  controls, WAV capture and Use capture in current patch. Hold Shift+Escape for
-  two seconds to enter. FCEUmm handles supported user-supplied ROMs; no
-  third-party ROMs are included. Desktop mode stays silent. Sample directly
-  opens assignment with OK selected. Hold LFO 1/2 DEST for Left/Right and
-  Bank 3/4 for B/A; Shape B/A remain alternates. Direction buttons take
-  priority over the slider. Save starts/stops capture, and Patch toggles
-  instructions and a larger game view. CV inputs avoid false knob pickup.
+## New
 
-This candidate is prepared for testing and screenshots, not published. The
-installed GR-1 received positive feedback on the latest macro displays. Earlier
-instrument checks confirmed direct macro faders, their compact strip, the first
-Patch tab and normal DEST cycling. Repeating Random, Regenerate, seed recall,
-whole-macro polarity and pickup graphics were confirmed. NES audio is smooth
-on the tested games, and the controller-style panel layout was accepted while
-playing Mario. Broader macro sound/recall, A/B sound comparison, USB gameplay,
-native use of a captured take and broader workflows still need instrument checks. Native LFO assignment retains the engine's target
-limits; it does not add Scan or Resonance as native LFO targets.
+- **Modules:** one bar, Routing first, then each module in the chain, on or
+  off, with its full face; Shift + Select switches a module on or off. Serial
+  and parallel effect chains with nine presets, including Original (the stock
+  sound), edited from Routing and each module's face (add after, add beside,
+  take out, Revert) and saved by name. Mix capture is a Sample page.
+- **Processing:** Resonate, Drift, Scatter, Breathe, Bands, Grime,
+  Delay/Reverb, Envelope and 53 FV-1 effect programs, chosen by category.
+  Add FX creates further independent instances.
+- **Main:** the bottom bar shows the chain's modules; Select picks one,
+  turning moves along them, Select switches it on or off and Escape lets go.
+  Patch steps through the playing modules on the big faders while the
+  waveforms stay visible.
+- **Macros:** 4 per part, each with its own dedicated LFO and up to four
+  destinations, mapped by pressing Patch on Macros and turning a knob; Perf
+  puts them on A/D/S/R with pickup on return.
+- **Modulation and capture:** Drift, Scatter and Envelope patch to supported
+  controls with signed depth; mix capture records up to 30 seconds of the
+  processed mix.
+- **Skins:** Dark, Light, Slate, Slate Mono, Matrix, Synthwave, Blueprint,
+  Panel and Panel Dark. Beyond colour, most change the lettering, plates,
+  dials and cables; Dark and Light keep the classic look.
+- **One interface:** shared header and footer on every page; orange corner
+  brackets mark focus and close into a frame while a value is being edited.
+- **Sound tools:** a sound playground and sampling from user-supplied NES
+  games (hold Shift + Escape for two seconds).
 
-The original sound engine and official firmware 3.4.4 target are retained.
-The website currently serves 0.1.1; this candidate does not change that release.
+## Known limits
 
-## 0.1.1
+- Built for GR-1 units with a Raspberry Pi 3 Model B Plus. Processing capacity
+  depends on the chosen effects, routes and granular load.
+- FX programs load on Select. Changing between processor sets briefly fades.
+- Added FX and Resonate instances have their own CV; MIDI and macro
+  assignments address the first instances.
+- No firmware, engine, games or sounds are included. You supply the official
+  firmware file; the USB update you prepare stays private. Back up your work
+  before installing.
+
+Install from the [website](https://zsoltf.github.io/gr1-ui/phoenix/), following
+the [guide](README.md#installation); [UI usage](ui/README.md) covers the controls.
+
+## Earlier GR-1 UI releases
+
+### 0.1.1
 
 Clearer feedback from the physical LFO and grain-window controls.
 
@@ -60,7 +65,7 @@ The updated controls were tested on a GR-1 running official firmware 3.4.4;
 both LFO shape buttons were confirmed on the instrument. The sound engine,
 saved sounds and firmware target are unchanged.
 
-## 0.1.0
+### 0.1.0
 
 The first public release of the redesigned GR-1 interface, retaining the original
 Tasty Chips sound engine and physical controls.
@@ -71,18 +76,6 @@ Tasty Chips sound engine and physical controls.
 - Existing appearance preferences survive the firmware 3.4.4 data-layout change.
 - Browser preparation for installation through the normal USB firmware updater.
 
-Install from the [website](https://zsoltf.github.io/gr1-ui/), following the
-[short guide](README.md#install). You supply the official firmware file locally;
-this project distributes no proprietary firmware or sound engine.
-
-## Tested scope
-
-USB installation and redesigned startup were observed on a Pi 3 Model B Plus
-GR-1 running official firmware 3.4.4. Sound, screen and physical controls have
-been checked in use. The control-feedback update passed desktop and ARM
-builds, renderer and panel-event checks, and a native preview before the
-instrument trial. Software tests substitute readback state for physical input.
-
-USB recovery-file startup, a full power-off boot and exhaustive recording,
-backup and save/recall workflows remain unverified on hardware. Testing covers
-one instrument, not every GR-1 hardware revision. Back up your sounds first.
+Install from the [GR-1 UI website](https://zsoltf.github.io/gr1-ui/). You supply
+the official firmware file locally; this project distributes no proprietary
+firmware or sound engine.

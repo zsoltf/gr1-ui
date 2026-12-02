@@ -1,0 +1,68 @@
+; NumberZ original. Standard moving-delay/window recurrences; no imported program code.
+; Native reference clock32768Hz. CHO interpolation/range has SDK fidelity limits.
+; Prism: raw POT0 ratio.5..1.498; 0.5=exact unity/JAM. POT1 tone, POT2 wet. Sweep4096; unity latency2048.
+mem left 4097
+mem right 4097
+skp run,1
+wldr RMP0,0,4096
+ldax POT0
+sof 0.5,-0.25
+wrax RMP0_RATE,0.0
+ldax RMP0_RATE
+skp zro,2
+clr
+skp zro,1
+jam 0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG20
+sof 0.875,0.125
+wrax REG20,0.0
+ldax ADCL
+rdax REG4,-1.0
+mulx REG20
+rdax REG4,1.0
+wrax REG4,1.0
+wra left,0.0
+cho rda,RMP0,REG|COMPC,left
+cho rda,RMP0,0,left+1
+wrax REG0,0.0
+cho rda,RMP0,REG|COMPC|RPTR2,left
+cho rda,RMP0,RPTR2,left+1
+cho sof,RMP0,NA|COMPC,0
+wrax REG1,0.0
+ldax REG0
+cho sof,RMP0,NA,0
+rdax REG1,1.0
+wrax REG2,0.0
+ldax REG2
+rdax ADCL, -1.0
+mulx REG22
+rdax ADCL, 1.0
+wrax DACL, 0.0
+ldax ADCR
+rdax REG5,-1.0
+mulx REG20
+rdax REG5,1.0
+wrax REG5,1.0
+wra right,0.0
+cho rda,RMP0,REG|COMPC,right
+cho rda,RMP0,0,right+1
+wrax REG0,0.0
+cho rda,RMP0,REG|COMPC|RPTR2,right
+cho rda,RMP0,RPTR2,right+1
+cho sof,RMP0,NA|COMPC,0
+wrax REG1,0.0
+ldax REG0
+cho sof,RMP0,NA,0
+rdax REG1,1.0
+wrax REG3,0.0
+ldax REG3
+rdax ADCR, -1.0
+mulx REG22
+rdax ADCR, 1.0
+wrax DACR, 0.0

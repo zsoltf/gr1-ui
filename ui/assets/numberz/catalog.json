@@ -1,0 +1,1457 @@
+{
+  "revision": "fd269ccbc4ca5a5c4bd6ab24e3694c4b79cc3dad",
+  "core": "b12e26e50c274de88f967a9fe25f6c262e35d7da",
+  "programs": [
+    {
+      "labels": [
+        "Wet mix",
+        "Feedback (max 0.75)",
+        "Repeat tone (dark to bright)"
+      ],
+      "programSha256": "8762420b5767550ac08098bbcc8644a8c7303e99bda38579e8d6ff03784dd8e6",
+      "defaults": [
+        0.4,
+        0.6,
+        0.65
+      ],
+      "help": "Left 250 ms / right 375 ms at 32768 Hz. Wet repeats start at -12 dB for headroom; feedback = 0.75 x POT1. Tone alpha = 0.125 + 0.875 x POT2. POTs are normalized to span their full endpoints.",
+      "id": "stereo-echo",
+      "name": "Stereo Echo",
+      "category": "Space",
+      "description": "Unequal stereo repeats with a dark-to-bright feedback loop.",
+      "origin": "NumberZ original",
+      "sourceSha256": "a3526f7cb3e03fef738d804e41197e56438169396b3a658d95cd6464350cc002",
+      "bank": "space",
+      "slot": 0,
+      "source": "programs/stereo-echo.spn"
+    },
+    {
+      "id": "cedar-room",
+      "name": "Cedar Room",
+      "category": "Space",
+      "description": "A compact diffuse room with four input allpasses and a cross-fed stereo tank.",
+      "labels": [
+        "Decay",
+        "Tone",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.6,
+        0.6,
+        0.45
+      ],
+      "help": "A compact diffuse room with four input allpasses and a cross-fed stereo tank. POTs are normalized to span full endpoints.",
+      "origin": "NumberZ original",
+      "programSha256": "f80e00aa07bc831ec0df69082e040095a282badde295959c410f6f6aa04049b5",
+      "sourceSha256": "3e7a71ae082e46d4903f6ae21f5ddf78a7671d1f5b75748787d9395e3f731372",
+      "bank": "space",
+      "slot": 1,
+      "source": "programs/library/cedar-room.spn"
+    },
+    {
+      "id": "strata",
+      "name": "Strata",
+      "category": "Space",
+      "description": "Three pitch bands feed glassy, stone and dark reverb spaces.",
+      "labels": [
+        "Abyss",
+        "Drift",
+        "Glass"
+      ],
+      "defaults": [
+        0.5,
+        0.55,
+        0.6
+      ],
+      "help": "Three pitch bands feed glassy, stone and dark reverb spaces. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "ed53833b3eb89c6952f7b75c2251e14c483f4fa6d5a8944e826bcd3212c94b01",
+      "sourceSha256": "63207564611d393e8e3db5536b153b50ede610a6a37e2ccd36f6e76091d1f8c7",
+      "bank": "space",
+      "slot": 2,
+      "source": "programs/vendor/otherworld/165_strata.spn"
+    },
+    {
+      "id": "fog-bank",
+      "name": "Fog Bank",
+      "category": "Space",
+      "description": "An envelope-driven, increasingly diffused stereo echo cloud.",
+      "labels": [
+        "Range",
+        "Weather",
+        "Fog"
+      ],
+      "defaults": [
+        0.5,
+        0.75,
+        0.6
+      ],
+      "help": "An envelope-driven, increasingly diffused stereo echo cloud. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "8c98814c2b89cacc257be613a6d4494dc2b1fe0fc7a00b4051bb17ec2d209315",
+      "sourceSha256": "514b2e2661c7af9c5bed6fbed35d9f94f5dbef6bdd62c54e6511eaef0b1384c1",
+      "bank": "space",
+      "slot": 3,
+      "source": "programs/vendor/otherworld/172_fog_bank.spn"
+    },
+    {
+      "id": "pendulum-tremolo",
+      "name": "Pendulum Tremolo",
+      "category": "Motion",
+      "description": "Triangle-wave amplitude motion, from linked pulsing to opposing stereo movement.",
+      "labels": [
+        "Rate (0.5-8 Hz)",
+        "Depth",
+        "Stereo spread"
+      ],
+      "defaults": [
+        0.3,
+        0.7,
+        0.85
+      ],
+      "help": "Triangle-wave amplitude motion, from linked pulsing to opposing stereo movement. POTs are normalized to span full endpoints.",
+      "origin": "NumberZ original",
+      "programSha256": "f01a3b1c7b8cae36802897d433e9b2df0c18cbcdf90788299e89d1dbd766f857",
+      "sourceSha256": "57cb7b048cf4eb3e84c196d78226c0ecfb749acb433dd9a6dce00f6ad129317d",
+      "bank": "space",
+      "slot": 4,
+      "source": "programs/library/pendulum-tremolo.spn"
+    },
+    {
+      "id": "tesseract",
+      "name": "Tesseract",
+      "category": "Motion",
+      "description": "A sixteen-corner tour through mirrored, reversed and octave-shifted slices.",
+      "labels": [
+        "Time",
+        "Turn",
+        "Spin"
+      ],
+      "defaults": [
+        0.4363,
+        0.3,
+        0.4
+      ],
+      "help": "A sixteen-corner tour through mirrored, reversed and octave-shifted slices. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "5f2db0de30af1bb2c7eb442b2a7a706fc13bd1484928491ccb6e185fdfeb7b6d",
+      "sourceSha256": "0342481e7abc71434076b11520e607c599ebc9b22f9d9da116e7fec1b3bd503a",
+      "bank": "space",
+      "slot": 5,
+      "source": "programs/vendor/otherworld/93_tesseract.spn"
+    },
+    {
+      "id": "noocytes",
+      "name": "Noocytes",
+      "category": "Texture",
+      "description": "A captured loop grows from a buzz into a mirrored phrase and rises in pitch.",
+      "labels": [
+        "Body",
+        "Food",
+        "Rise"
+      ],
+      "defaults": [
+        0.6,
+        0.4,
+        1.0
+      ],
+      "help": "A captured loop grows from a buzz into a mirrored phrase and rises in pitch. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "69e29dbd42dd478dac44279c37b4f2fe5d8443c99d10c1ed45747a3e9968f4eb",
+      "sourceSha256": "b9297f43f01ca625f2133576fd0e357aaa00af52705748120cda04129d240ddd",
+      "bank": "space",
+      "slot": 6,
+      "source": "programs/vendor/otherworld/113_noocytes.spn"
+    },
+    {
+      "id": "ventifact",
+      "name": "Ventifact",
+      "category": "Motion",
+      "description": "A four-corridor hall whose feedback is eroded by envelope-driven wind and noise.",
+      "labels": [
+        "Decay",
+        "Wind",
+        "Glass"
+      ],
+      "defaults": [
+        0.6,
+        0.7,
+        0.5
+      ],
+      "help": "Decay controls the hall tail; Wind changes the amplitude erosion; Glass adds a bright, diffused return.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "4ed567ba11eba48b123757d3a9c2e6bf75056710930fa783aa04fb38842488d1",
+      "sourceSha256": "7c1c0d392943f46e519721ec7db217c0accefad1e6b30cedea48376f48eef27b",
+      "bank": "space",
+      "slot": 7,
+      "source": "programs/vendor/otherworld/215_ventifact.spn"
+    },
+    {
+      "id": "clockwork-gate",
+      "name": "Clockwork Gate",
+      "category": "Rhythm",
+      "description": "A free-running stereo gate with variable duty and softened edges.",
+      "labels": [
+        "Rate (0.5-8 Hz)",
+        "Duty (12.5-87.5%)",
+        "Depth"
+      ],
+      "defaults": [
+        0.5,
+        0.5,
+        0.8
+      ],
+      "help": "A free-running stereo gate with variable duty and softened edges. POTs are normalized to span full endpoints.",
+      "origin": "NumberZ original",
+      "programSha256": "84fe471eb2e2a5f034f54767a8d285e1cc24a7032a08388851e28ff004298dec",
+      "sourceSha256": "56d0f46d1f0d3ac7e85413dfd7941159ec9e9bcb655f7990641de757c46b39df",
+      "bank": "rhythm",
+      "slot": 0,
+      "source": "programs/library/clockwork-gate.spn"
+    },
+    {
+      "id": "grain-bloom",
+      "name": "Grain Bloom",
+      "category": "Rhythm",
+      "description": "Euclidean-triggered undertone grains that alternate ears and bloom into reverb.",
+      "labels": [
+        "Time",
+        "Hits",
+        "Length"
+      ],
+      "defaults": [
+        0.4363,
+        0.75,
+        0.84
+      ],
+      "help": "Euclidean-triggered undertone grains that alternate ears and bloom into reverb. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "92f3459ce55a4fd2967dcd348210215175baae9c8975fa5f8076ca9e699f458e",
+      "sourceSha256": "535791dba0d3186ec83fb55dc9798ae39dfff31d33db56489f3c96e56b5d0a3e",
+      "bank": "rhythm",
+      "slot": 1,
+      "source": "programs/vendor/otherworld/202_grain_bloom.spn"
+    },
+    {
+      "id": "step-mutator",
+      "name": "Step Mutator",
+      "category": "Rhythm",
+      "description": "An eleven-step pattern of forward/reverse octave ratchets, mutated by note attacks.",
+      "labels": [
+        "Time",
+        "Mutate",
+        "Regen"
+      ],
+      "defaults": [
+        0.4363,
+        1.0,
+        0.35
+      ],
+      "help": "An eleven-step pattern of forward/reverse octave ratchets, mutated by note attacks. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "e9ccfcf4bc922e88863fbdaf34be70625ea83bbddb81e58f35a75d1f2df44c9f",
+      "sourceSha256": "3e8df26ef39406f8f9d520f8e9189bc2425bfa9b77fc398782495d3463462fd9",
+      "bank": "rhythm",
+      "slot": 2,
+      "source": "programs/vendor/otherworld/73_step_mutator.spn"
+    },
+    {
+      "id": "zenos-arrow",
+      "name": "Zeno's Arrow",
+      "category": "Rhythm",
+      "description": "Accelerating repeats that climb in pitch as they converge toward a beat.",
+      "labels": [
+        "Time",
+        "Climb",
+        "Edge"
+      ],
+      "defaults": [
+        0.4363,
+        1.0,
+        0.5
+      ],
+      "help": "Accelerating repeats that climb in pitch as they converge toward a beat. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "451628e757390bc29248079589ed7f18a08faac8ad65bb71ab8dd46b53487c14",
+      "sourceSha256": "d9a9a6ad98d10c3798dcd1d3b86efe0d724925d6727798143ab14c3b8c6cacae",
+      "bank": "rhythm",
+      "slot": 3,
+      "source": "programs/vendor/otherworld/95_zenos_arrow.spn"
+    },
+    {
+      "id": "numbers-station",
+      "name": "Numbers Station",
+      "category": "Rhythm",
+      "description": "Chaotic Morse-like gates, bit reduction and hard stereo placement.",
+      "labels": [
+        "Time",
+        "Chaos",
+        "Dial"
+      ],
+      "defaults": [
+        0.4363,
+        0.85,
+        0.5
+      ],
+      "help": "Chaotic Morse-like gates, bit reduction and hard stereo placement. Imported Otherworld controls; use stereo, level-conscious input.",
+      "origin": "Otherworld / Andreas Jansson",
+      "programSha256": "c3a3ea66d33151f747a3afa9eba4cec347c3f7cc7432ad582266fe351db738c0",
+      "sourceSha256": "0040e99418f3b424e64a178aec65086d095cfe0d70da11674dc827594f6caeea",
+      "bank": "rhythm",
+      "slot": 4,
+      "source": "programs/vendor/otherworld/179_numbers_station.spn"
+    },
+    {
+      "id": "copper-drive",
+      "name": "Copper Drive",
+      "category": "Color",
+      "description": "Cubic soft saturation with drive, low-pass tone and a parallel dry path.",
+      "labels": [
+        "Drive (1-8)",
+        "Tone",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.35,
+        0.65,
+        0.7
+      ],
+      "help": "Cubic soft saturation with drive, low-pass tone and a parallel dry path. POTs are normalized to span full endpoints.",
+      "origin": "NumberZ original",
+      "programSha256": "eb8e71c805876e4c07501af49a3df5c3c4d22f144a4fcb02d8e67295c16902dc",
+      "sourceSha256": "d981eca15361095a51960a0ee8b56644e301c00299c1a015f72fc9d7ea62343e",
+      "bank": "rhythm",
+      "slot": 5,
+      "source": "programs/library/copper-drive.spn"
+    },
+    {
+      "id": "bitrot-interleave",
+      "name": "Bit Interleave",
+      "category": "Color",
+      "description": "Interleaved left/right bit fields, optional ring modulation and a delayed inverted right output.",
+      "labels": [
+        "Bit mask / combination",
+        "Ring modulation",
+        "Inverted right delay"
+      ],
+      "defaults": [
+        0.6,
+        0.15,
+        0.5
+      ],
+      "help": "Interleaved left/right bit fields, optional ring modulation and a delayed inverted right output. Supply distinct L/R material. Right delay is squared, 0-100 ms; avoid mono summing at zero delay.",
+      "origin": "bit-rot / Sebastian Gutsfeld",
+      "programSha256": "0e9e14a4d56603edea1fe12ca5720db9d17e8bdb61c82e70890ded201ec258ee",
+      "sourceSha256": "518ffc3204d6620a776836dc4df48211061b46c441040d346089c67b591f8516",
+      "bank": "rhythm",
+      "slot": 6,
+      "source": "programs/vendor/bit-rot/bitrot-interleave.spn"
+    },
+    {
+      "id": "bitrot-posneg",
+      "name": "Positive / Negative",
+      "category": "Color",
+      "description": "Positive left and negative right waveform selection, optional bit masking and ring modulation.",
+      "labels": [
+        "Bit mask / combination",
+        "Ring modulation",
+        "Inverted right delay"
+      ],
+      "defaults": [
+        0.6,
+        0.15,
+        0.5
+      ],
+      "help": "Positive left and negative right waveform selection, optional bit masking and ring modulation. Supply distinct L/R material. Right delay is squared, 0-100 ms; avoid mono summing at zero delay.",
+      "origin": "bit-rot / Sebastian Gutsfeld",
+      "programSha256": "32136cd7b4c9c1af7043276653a5e667f8835877e9f84c4c4d4c974f10990158",
+      "sourceSha256": "56184d00f97f12c43ec63079501c1bd5c8cd1786de9757e5b2565a211bd8fec7",
+      "bank": "rhythm",
+      "slot": 7,
+      "source": "programs/vendor/bit-rot/bitrot-posneg.spn"
+    },
+    {
+      "id": "ember-bandpass",
+      "name": "Ember Bandpass",
+      "category": "Filters",
+      "description": "A stereo resonant bandpass with controllable center and bandwidth, and normalized peak gain.",
+      "labels": [
+        "Center (~160-2000 Hz)",
+        "Resonance (broad to narrow)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.12,
+        0.7,
+        0.9
+      ],
+      "help": "A stereo resonant bandpass with controllable center and bandwidth, and normalized peak gain. Approximate tuning at 32768 Hz; controls are quantized, not calibrated V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "ce58320818871c9904a1009f5380769a15de55beef1f53ff1c92261510ec5c53",
+      "sourceSha256": "48a415544f6e0e05886da3a0f246360e202cca501d9641c71074727e6d5a7e51",
+      "calibration": {
+        "referencePots": [
+          null,
+          0.7,
+          1
+        ],
+        "primaryControl": 0,
+        "curve": [
+          {
+            "pot": 0,
+            "hz": 163.5
+          },
+          {
+            "pot": 0.25,
+            "hz": 619.5
+          },
+          {
+            "pot": 0.5,
+            "hz": 1084.5
+          },
+          {
+            "pot": 0.75,
+            "hz": 1554.5
+          },
+          {
+            "pot": 1,
+            "hz": 2036.0
+          }
+        ],
+        "basis": "Native wet impulse peak at reference resonance; approximate at 32768 Hz."
+      },
+      "bank": "resonant",
+      "slot": 0,
+      "source": "programs/resonant/ember-bandpass.spn"
+    },
+    {
+      "id": "twin-peaks",
+      "name": "Twin Peaks",
+      "category": "Filters",
+      "description": "Independent left and right bandpass centers with shared resonance.",
+      "labels": [
+        "Left center (~160-2000 Hz)",
+        "Right center (~160-2000 Hz)",
+        "Resonance"
+      ],
+      "defaults": [
+        0.2,
+        0.6,
+        0.65
+      ],
+      "help": "Independent left and right bandpass centers with shared resonance. Approximate tuning at 32768 Hz; controls are quantized, not calibrated V/oct. Full filtered stereo output; centers match Ember at the same shared resonance.",
+      "origin": "NumberZ original",
+      "programSha256": "783fbf2b063ec9a6e7d7096857d1e769db452de57a2c04f0f432b67d015809b6",
+      "sourceSha256": "1dd8f1ea43b7ba4639040686aa4e86d25b6d8433b5f015f599f2644c3e0353e4",
+      "bank": "resonant",
+      "slot": 1,
+      "source": "programs/resonant/twin-peaks.spn"
+    },
+    {
+      "id": "bronze-modes",
+      "name": "Bronze Modes",
+      "category": "Resonators",
+      "description": "Three ringing modes, with conservative excitation, inharmonic coefficient ratios and stereo partial weights.",
+      "labels": [
+        "Base tune (~80-330 Hz)",
+        "Decay (Q16-128)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.565,
+        0.85,
+        1.0
+      ],
+      "help": "Mono-excited modes at coefficient ratios 1, 2.5 and 4.25, with signed stereo weights. Base tune is approximately 82-325 Hz at 32768 Hz; damping shifts the peaks. Quantized tuning, not V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "a4b95498eac711e8906186ac067d3e6fb1b8c2ece67753cfd86d4c9a15eb2115",
+      "sourceSha256": "323b968123417b7bc9a5a16a3a6ef33c3160b5da773c7b97a8cf1ef8377b5244",
+      "calibration": {
+        "referencePots": [
+          0.565,
+          0.85,
+          1.0
+        ],
+        "primaryControl": 0,
+        "curve": [
+          {
+            "pot": 0,
+            "hz": 82.0
+          },
+          {
+            "pot": 0.25,
+            "hz": 142.5
+          },
+          {
+            "pot": 0.5,
+            "hz": 204.0
+          },
+          {
+            "pot": 0.75,
+            "hz": 265.0
+          },
+          {
+            "pot": 1,
+            "hz": 325.25
+          }
+        ],
+        "basis": "Native impulse, exp(-8t) window suppressing fixed-point tail floor; matched analytical reference, approximate at 32768 Hz."
+      },
+      "bank": "resonant",
+      "slot": 2,
+      "source": "programs/resonant/bronze-modes.spn"
+    },
+    {
+      "id": "wire-string",
+      "name": "Wire String",
+      "category": "Resonators",
+      "description": "A mono-excited damped comb/string loop with variable delay, bounded feedback and brightness.",
+      "labels": [
+        "Tune (~64-255 Hz)",
+        "Decay (feedback to .984)",
+        "Brightness"
+      ],
+      "defaults": [
+        0.945,
+        0.9,
+        0.9
+      ],
+      "help": "A mono-excited damped comb/string loop with variable delay, bounded feedback and brightness. Approximate tuning at 32768 Hz; controls are quantized, not calibrated V/oct. Mono sum excites a wet-only loop, identical at both outputs. Brightness changes tuning slightly; a low fixed-point tail floor can remain.",
+      "origin": "NumberZ original",
+      "programSha256": "38ba195e721322a7952e6e11d0b5792cee41153396c4c63b652b522b9511f129",
+      "sourceSha256": "bfdad4cf0baaa45b9d4993b3dbcfee4501fbea4fc59661839f477cc51f02f7f1",
+      "calibration": {
+        "referencePots": [
+          0.945,
+          0.9,
+          0.9
+        ],
+        "primaryControl": 0,
+        "curve": [
+          {
+            "pot": 0,
+            "hz": 64.0
+          },
+          {
+            "pot": 0.25,
+            "hz": 78.75
+          },
+          {
+            "pot": 0.5,
+            "hz": 102.5
+          },
+          {
+            "pot": 0.75,
+            "hz": 146.5
+          },
+          {
+            "pot": 1,
+            "hz": 254.75
+          }
+        ],
+        "basis": "Native impulse, exp(-8t) window suppressing fixed-point tail floor; matched analytical reference, approximate at 32768 Hz."
+      },
+      "bank": "resonant",
+      "slot": 3,
+      "source": "programs/resonant/wire-string.spn"
+    },
+    {
+      "id": "velvet-lowpass",
+      "name": "Velvet Lowpass",
+      "category": "Filters",
+      "description": "A stereo resonant two-pole low-pass with conservative excitation and parallel dry input.",
+      "labels": [
+        "Frequency (~80-2700 Hz)",
+        "Resonance",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.35,
+        0.6,
+        0.85
+      ],
+      "help": "A stereo resonant two-pole low-pass with conservative excitation and parallel dry input. Approximate tuning at 32768 Hz; controls are quantized, not calibrated V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "f782df3310e6585063d18c9a00f7fc221bb1cfae18a0af26e554a4bddfc08bd5",
+      "sourceSha256": "e8b78fe1d6827a16e4e65e17a22a421409dc9e5abe797764d14b98243a3a9836",
+      "calibration": {
+        "referencePots": [
+          null,
+          0.6,
+          1
+        ],
+        "primaryControl": 0,
+        "curve": [
+          {
+            "pot": 0,
+            "hz": 75.0
+          },
+          {
+            "pot": 0.5,
+            "hz": 1305.5
+          },
+          {
+            "pot": 1,
+            "hz": 2635.5
+          }
+        ],
+        "basis": "Native response peak at reference resonance; not a universal -3dB cutoff, approximate at 32768 Hz."
+      },
+      "bank": "resonant",
+      "slot": 4,
+      "source": "programs/resonant/velvet-lowpass.spn"
+    },
+    {
+      "id": "vowel-pair",
+      "name": "Vowel Pair",
+      "category": "Filters",
+      "description": "Two formant bands move apart as Vowel rises, with different partial weights in each output.",
+      "labels": [
+        "Vowel (opposed formants)",
+        "Resonance",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.45,
+        0.7,
+        0.9
+      ],
+      "help": "Two formant bands move apart as Vowel rises, with different partial weights in each output. Approximate tuning at 32768 Hz; controls are quantized, not calibrated V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "b0927183423e43e3a61031943ec5636dde3dd2b9fa7534a3de8e6f4fffb5413c",
+      "sourceSha256": "0ae9de84ab3b6e596fd8fe25f406b1ee336e29bfe3729955e4820311f73d95f3",
+      "bank": "resonant",
+      "slot": 5,
+      "source": "programs/resonant/vowel-pair.spn"
+    },
+    {
+      "id": "envelope-wah",
+      "name": "Envelope Wah",
+      "category": "Filters",
+      "description": "A linked attack/release envelope sweeps stereo bandpass centers in response to playing level.",
+      "labels": [
+        "Base (~160-650 Hz)",
+        "Sweep sensitivity",
+        "Resonance"
+      ],
+      "defaults": [
+        0.2,
+        0.8,
+        0.65
+      ],
+      "help": "A linked attack/release envelope sweeps stereo bandpass centers in response to playing level. Approximate tuning at 32768 Hz; controls are quantized, not calibrated V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "6a740f86d879c86f8d93ce8e36a99f6405b09cc2b69017550de92837a1dc0fcf",
+      "sourceSha256": "cdd1241b08705e031666c6669afe8b77657ca649f4e783dc5313a7732790840f",
+      "bank": "resonant",
+      "slot": 6,
+      "source": "programs/resonant/envelope-wah.spn"
+    },
+    {
+      "id": "orbit-phaser",
+      "name": "Orbit Phaser",
+      "category": "Motion",
+      "description": "Four swept register allpasses per channel create moving spectral notches when mixed with dry input.",
+      "labels": [
+        "Rate (~.125-2 Hz)",
+        "Sweep depth",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.35,
+        0.65,
+        0.5
+      ],
+      "help": "Four swept register allpasses per channel create moving spectral notches when mixed with dry input. Approximate tuning at 32768 Hz; controls are quantized, not calibrated V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "9d3dbd39638a61c040d1f45a072a72d46c4040a5cfde6006d488555246cb0192",
+      "sourceSha256": "a17d949e0e673ae2f1ecb84af31b3548eda433eb2a39eefd6a78d56b9b89ab5f",
+      "bank": "resonant",
+      "slot": 7,
+      "source": "programs/resonant/orbit-phaser.spn"
+    },
+    {
+      "id": "stereo-chorus",
+      "name": "Harbor Chorus",
+      "category": "Motion",
+      "description": "Two fractional sine delays in quadrature widen separate stereo inputs.",
+      "labels": [
+        "Rate (~0.2-2 Hz)",
+        "Depth (0-256 samples)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.35,
+        0.65,
+        0.5
+      ],
+      "help": "Two fractional sine delays in quadrature widen separate stereo inputs. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental.",
+      "origin": "NumberZ original",
+      "programSha256": "37af4f269e2ed41477eb30970b318c001b507ab5044ea48da12195eac454f2b9",
+      "sourceSha256": "03a5573fa8d88d80bbaea9c83331b38aef7ffdc89ddc286e9f799c95fe89af65",
+      "bank": "modulation",
+      "slot": 0,
+      "source": "programs/modulation/stereo-chorus.spn"
+    },
+    {
+      "id": "ensemble-chorus",
+      "name": "Cloud Ensemble",
+      "category": "Motion",
+      "description": "Four drifting taps at two rates create a denser stereo ensemble.",
+      "labels": [
+        "Rates (~0.2-2 Hz)",
+        "Depth (0-384 samples)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.3,
+        0.6,
+        0.65
+      ],
+      "help": "Four drifting taps at two rates create a denser stereo ensemble. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental.",
+      "origin": "NumberZ original",
+      "programSha256": "2a50a677a7d9e5aa519b0e5e9f857884aa185c380179b34ab15b1712f6eba4ea",
+      "sourceSha256": "a6cde4270770a9c94a2e462bd31e8744328d780e688844462783d7b26a6cfb0e",
+      "bank": "modulation",
+      "slot": 1,
+      "source": "programs/modulation/ensemble-chorus.spn"
+    },
+    {
+      "id": "silk-vibrato",
+      "name": "Silk Vibrato",
+      "category": "Motion",
+      "description": "A linked fractional delay bends stereo pitch smoothly; default is fully wet.",
+      "labels": [
+        "Rate (~0.5-5 Hz)",
+        "Depth (0-128 samples)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.4,
+        0.3,
+        1
+      ],
+      "help": "A linked fractional delay bends stereo pitch smoothly; default is fully wet. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental.",
+      "origin": "NumberZ original",
+      "programSha256": "bb12ef8fc5646386bd82913f912d59ac791654a88ed6d4faaf76ecf444c7dea5",
+      "sourceSha256": "b072c8cf8247715b6321725bae059519c1a2d1552a6b283c2a31b1d4f56bfbd0",
+      "bank": "modulation",
+      "slot": 2,
+      "source": "programs/modulation/silk-vibrato.spn"
+    },
+    {
+      "id": "mercury-flanger",
+      "name": "Mercury Flanger",
+      "category": "Motion",
+      "description": "Short quadrature delay sweeps with bounded, DC-blocked regeneration.",
+      "labels": [
+        "Rate (~0.1-1 Hz)",
+        "Sweep (0-80 samples)",
+        "Feedback (0-0.75)"
+      ],
+      "defaults": [
+        0.3,
+        0.7,
+        0.45
+      ],
+      "help": "Short quadrature delay sweeps with bounded, DC-blocked regeneration. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental.",
+      "origin": "NumberZ original",
+      "programSha256": "5d420344df1680e36eadab3cc80d7142a333ce1ce0cf2194f9010bbbc7d3e831",
+      "sourceSha256": "72de2accbd68318f48537e2b5faaffbc92ea75f2a1abc21a889a2af9b9354f00",
+      "bank": "modulation",
+      "slot": 3,
+      "source": "programs/modulation/mercury-flanger.spn"
+    },
+    {
+      "id": "zero-cross-flanger",
+      "name": "Zero Cross Flanger",
+      "category": "Motion",
+      "description": "An inverted wet sweep crosses a 192-sample delayed dry reference for true relative through-zero flanging.",
+      "labels": [
+        "Rate (~0.1-1 Hz)",
+        "Sweep (0-80 samples)",
+        "Inverted wet mix (.5 null)"
+      ],
+      "defaults": [
+        0.3,
+        0.8,
+        0.5
+      ],
+      "help": "An inverted wet sweep crosses a 192-sample delayed dry reference for true relative through-zero flanging. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental.",
+      "origin": "NumberZ original",
+      "programSha256": "08cf4115f833e128cb0f9004b5f1bd081bf3ca47f838fd89c088ad542e0c5995",
+      "sourceSha256": "57dcda868ba567228dd5d197f8c198033356d19c665189bb71ab521cf2915564",
+      "bank": "modulation",
+      "slot": 4,
+      "source": "programs/modulation/zero-cross-flanger.spn"
+    },
+    {
+      "id": "prism-pitch",
+      "name": "Prism Pitch",
+      "category": "Pitch",
+      "description": "Two overlapping delay windows shift stereo pitch down or up, with deliberate fixed-delay unity.",
+      "labels": [
+        "Ratio (~0.5-1.498; center unity)",
+        "Tone",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.75,
+        0.8,
+        0.8
+      ],
+      "help": "Two overlapping delay windows shift stereo pitch down or up, with deliberate fixed-delay unity. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental. Raw POT0=.5 is unity; unity wet latency is 62.5 ms plus echo delay when applicable. Pitch is not calibrated V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "7a8ba6edec149f3643edc311a08cc25f52e7196af1eb6d887895ca508011b2e8",
+      "sourceSha256": "c5533f72fbf4700aa8b899016fcfe739e31ff831d1bf93f182daa720fa81bd6c",
+      "bank": "modulation",
+      "slot": 5,
+      "source": "programs/modulation/prism-pitch.spn"
+    },
+    {
+      "id": "opal-detuner",
+      "name": "Opal Detuner",
+      "category": "Pitch",
+      "description": "A mono sum becomes opposed small pitch shifts, with controllable stereo width and a delayed dry reference.",
+      "labels": [
+        "Amount (0-~14 cents, stepped)",
+        "Stereo width",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.7,
+        1,
+        0.75
+      ],
+      "help": "A mono sum becomes opposed small pitch shifts, with controllable stereo width and a delayed dry reference. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental. Mono excitation; dry reference latency31.25ms. Amount is explicitly quantized for opposed native ratios.",
+      "origin": "NumberZ original",
+      "programSha256": "25522ecef36721865e2e7d153adc8ebe203332d9d8a0201b49f281a29e894d79",
+      "sourceSha256": "03d8d02112e0376a1e0c3ad74a41bed1f3df0bb8f7fc1e3e88702197e2419141",
+      "bank": "modulation",
+      "slot": 6,
+      "source": "programs/modulation/opal-detuner.spn"
+    },
+    {
+      "id": "prism-echo",
+      "name": "Prism Echo",
+      "category": "Pitch",
+      "description": "Each trip through a bounded feedback delay shifts pitch again, with staggered stereo wet taps.",
+      "labels": [
+        "Ratio (~0.5-1.498; center unity)",
+        "Feedback (0-0.75)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.65,
+        0.5,
+        0.65
+      ],
+      "help": "Each trip through a bounded feedback delay shifts pitch again, with staggered stereo wet taps. All times/ranges approximate at 32768 Hz; native LFO precision and grain/window artifacts are experimental. Raw POT0=.5 is unity; unity wet latency is 62.5 ms plus echo delay when applicable. Pitch is not calibrated V/oct.",
+      "origin": "NumberZ original",
+      "programSha256": "9faef8227c23c750ed202cfc50906c8bc10c053de1abce36134e9688e0b93c08",
+      "sourceSha256": "aec0d25f9e3ec7f79ad398066de9fe87180460a30c6d81528b922f6ba178d75d",
+      "bank": "modulation",
+      "slot": 7,
+      "source": "programs/modulation/prism-echo.spn"
+    },
+    {
+      "id": "reel-loop",
+      "name": "Reel Loop",
+      "category": "Loopers",
+      "description": "Capture a recent mono window and replay it forward, with separate stereo dry paths.",
+      "labels": [
+        "Loop length (next capture)",
+        "Wet mix",
+        "Live / Hold"
+      ],
+      "defaults": [
+        0.5,
+        0.7,
+        0
+      ],
+      "help": "Capture a recent mono window and replay it forward, with separate stereo dry paths. Captured audio is mono. Fill one selected window, set Hold. Return Live, fill, then Hold to recapture. Loop length changes wait for Live. Held wet rejects new input; dry mix remains available.",
+      "origin": "NumberZ original",
+      "programSha256": "fe12e2535b0d8d0107e4c4afcd637bd31090c5a8d32bce297c4de4b7d6d04584",
+      "sourceSha256": "ddb280295850ea68b16f916f1f957400745cd958adc23696a0190fd1b5d0bad0",
+      "gesture": {
+        "pot": 2,
+        "choices": [
+          {
+            "label": "Set Live / re-arm",
+            "value": 0
+          },
+          {
+            "label": "Hold latest",
+            "value": 1
+          }
+        ],
+        "instructions": "Live <= .25 / Hold >= .75; middle retains native latch. Recapture: Live, fill one window, Hold."
+      },
+      "bank": "capture",
+      "slot": 0,
+      "source": "programs/capture/reel-loop.spn"
+    },
+    {
+      "id": "backspin-loop",
+      "name": "Backspin Loop",
+      "category": "Loopers",
+      "description": "Replay the captured recent window in reverse chronological order.",
+      "labels": [
+        "Loop length (next capture)",
+        "Wet mix",
+        "Live / Hold"
+      ],
+      "defaults": [
+        0.4,
+        0.8,
+        0
+      ],
+      "help": "Replay the captured recent window in reverse chronological order. Captured audio is mono. Fill one selected window, set Hold. Return Live, fill, then Hold to recapture. Loop length changes wait for Live. Held wet rejects new input; dry mix remains available.",
+      "origin": "NumberZ original",
+      "programSha256": "c60a2c4c33395b571e6ce2157b3e5bbf6e16135a604716d3289abf5aac974083",
+      "sourceSha256": "2d8980c0bd087533dc65b5261d5ebb228a8b0ed8e8aa04488949c1df1e7117e0",
+      "gesture": {
+        "pot": 2,
+        "choices": [
+          {
+            "label": "Set Live / re-arm",
+            "value": 0
+          },
+          {
+            "label": "Hold latest",
+            "value": 1
+          }
+        ],
+        "instructions": "Live <= .25 / Hold >= .75; middle retains native latch. Recapture: Live, fill one window, Hold."
+      },
+      "bank": "capture",
+      "slot": 1,
+      "source": "programs/capture/backspin-loop.spn"
+    },
+    {
+      "id": "layer-loop",
+      "name": "Layer Loop",
+      "category": "Loopers",
+      "description": "Retain a short loop, then add bounded new layers with controlled retention.",
+      "labels": [
+        "Loop length (next capture)",
+        "Layer addition (0-0.25)",
+        "Live / Hold / Overdub"
+      ],
+      "defaults": [
+        0.5,
+        0.5,
+        0
+      ],
+      "help": "Retain a short loop, then add bounded new layers with controlled retention. Captured audio is mono. Fill, choose Hold (.5), then Overdub (1) to add input on later passes. Overdub retention .875. Live (0) rearms. Loop length stays latched until Live.",
+      "origin": "NumberZ original",
+      "programSha256": "cc06123b25235fabd1f0b7b944b252efaa2d9af6d5ef8d632f6c925842ec7b60",
+      "sourceSha256": "135c1f7f00b8bc13632ab06ca6729d9617a87f72223eebc0aa7b067df781a05e",
+      "gesture": {
+        "pot": 2,
+        "choices": [
+          {
+            "label": "Set Live / re-arm",
+            "value": 0
+          },
+          {
+            "label": "Hold latest",
+            "value": 0.5
+          },
+          {
+            "label": "Overdub",
+            "value": 1
+          }
+        ],
+        "instructions": "Live 0 / Hold .5 / Overdub 1; small boundary hysteresis. Recapture: return Live and fill the chosen window."
+      },
+      "bank": "capture",
+      "slot": 2,
+      "source": "programs/capture/layer-loop.spn"
+    },
+    {
+      "id": "pulse-slicer",
+      "name": "Pulse Slicer",
+      "category": "Loopers",
+      "description": "Repeat a captured short slice at an independent clock, with rests or truncation.",
+      "labels": [
+        "Slice length (next capture)",
+        "Retrigger (~2-16 Hz)",
+        "Live / Hold"
+      ],
+      "defaults": [
+        0.65,
+        0.4,
+        0
+      ],
+      "help": "Repeat a captured short slice at an independent clock, with rests or truncation. Captured audio is mono. Fill one slice, Hold latest; Live rearms. At short periods the slice truncates. Hold is wet-only; Live mixes half dry. Sharp stutter/capture edges can occur.",
+      "origin": "NumberZ original",
+      "programSha256": "067517d0cf735c2273b44f8fa2856358d4b330c96ce3537a0484515bc25ee980",
+      "sourceSha256": "a864c7a517c9233948740026c0bc8c39e30d545e4f2a1dd95eed9ad2fb53ef8f",
+      "gesture": {
+        "pot": 2,
+        "choices": [
+          {
+            "label": "Set Live / re-arm",
+            "value": 0
+          },
+          {
+            "label": "Hold latest",
+            "value": 1
+          }
+        ],
+        "instructions": "Live <= .25 / Hold >= .75; middle retains native latch. Recapture: Live, fill one window, Hold."
+      },
+      "bank": "capture",
+      "slot": 3,
+      "source": "programs/capture/pulse-slicer.spn"
+    },
+    {
+      "id": "drift-grains",
+      "name": "Drift Grains",
+      "category": "Granular",
+      "description": "Two overlapping forward grains scatter their start ages through live history.",
+      "labels": [
+        "Grain length (~8-64 ms)",
+        "Scatter (0-400 ms)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.8,
+        0.5,
+        0.7
+      ],
+      "help": "Two overlapping forward grains scatter their start ages through live history. Captured audio is mono. Always live; history clears after input stops. Grain windows can beat and smear transients.",
+      "origin": "NumberZ original",
+      "programSha256": "1982fa57f6aead611b6f6a9980a618e47cc3d994e03dc698fb380db985280c5d",
+      "sourceSha256": "60581f6392dc1ef550deaa3a2c872723791cfd61fbe0adfae28f4307ba292f46",
+      "bank": "capture",
+      "slot": 4,
+      "source": "programs/capture/drift-grains.spn"
+    },
+    {
+      "id": "undertow-grains",
+      "name": "Undertow Grains",
+      "category": "Granular",
+      "description": "Interlaced reverse and half-speed grains turn live history into a stereo texture.",
+      "labels": [
+        "Grain length (~16-125 ms)",
+        "Reverse / half-speed routing",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.8,
+        0.3,
+        0.7
+      ],
+      "help": "Interlaced reverse and half-speed grains turn live history into a stereo texture. Captured audio is mono. Always live; history clears after input stops. Grain windows can beat and smear transients.",
+      "origin": "NumberZ original",
+      "programSha256": "d7c73a079b155c53e39e61c4d2c44b64ffffed95b0a1af397f56129e86eb23ce",
+      "sourceSha256": "c30392fc1beee9abbf6797e42fa99bb863f4a8a535ddd3e3a2894b26bf48e36a",
+      "bank": "capture",
+      "slot": 5,
+      "source": "programs/capture/undertow-grains.spn"
+    },
+    {
+      "id": "glass-snapshot",
+      "name": "Glass Snapshot",
+      "category": "Freeze",
+      "description": "Capture 500 ms and repeatedly scan a small window with overlapping grains.",
+      "labels": [
+        "Grain length (~16-125 ms)",
+        "Position (0-375 ms)",
+        "Live / Hold"
+      ],
+      "defaults": [
+        0.8,
+        0.3,
+        0
+      ],
+      "help": "Capture 500 ms and repeatedly scan a small window with overlapping grains. Captured audio is mono. Fill 500 ms, Hold latest, then scan position. Hold is wet-only. Live rearms for another 500 ms capture; positions latch per grain.",
+      "origin": "NumberZ original",
+      "programSha256": "98e7b3e19e736459dd00ab27d28c45a4efb038a394af6e949620cada3224962a",
+      "sourceSha256": "d7b81f4ccad10203a5bb139691df479b76fff2490f5d6e82561f15cc4e8fd981",
+      "gesture": {
+        "pot": 2,
+        "choices": [
+          {
+            "label": "Set Live / re-arm",
+            "value": 0
+          },
+          {
+            "label": "Hold latest",
+            "value": 1
+          }
+        ],
+        "instructions": "Live <= .25 / Hold >= .75; middle retains native latch. Recapture: Live, fill one window, Hold."
+      },
+      "bank": "capture",
+      "slot": 6,
+      "source": "programs/capture/glass-snapshot.spn"
+    },
+    {
+      "id": "mist-freeze",
+      "name": "Mist Freeze",
+      "category": "Freeze",
+      "description": "Suspend a diffuse four-line tank, blocking new wet input with a measured finite held decay.",
+      "labels": [
+        "Allpass diffusion",
+        "Wet mix",
+        "Live / Hold"
+      ],
+      "defaults": [
+        0.5,
+        1,
+        0
+      ],
+      "help": "Suspend a diffuse four-line tank, blocking new wet input with a measured finite held decay. Captured audio is mono. Fill the tank before Hold; Live rearms and restores decay. Held wet blocks new input; a dry mix remains available. Finite decay and small fixed-point floors persist.",
+      "origin": "NumberZ original",
+      "programSha256": "c29076a674962192b94b7fc9e9f07e79219e0eab4df118ae13db8bb6ae7bd8e7",
+      "sourceSha256": "dfedd8efdf5222aebde79a4451a02e577753ef94b84f64d4983cefdc10715bd2",
+      "gesture": {
+        "pot": 2,
+        "choices": [
+          {
+            "label": "Set Live / re-arm",
+            "value": 0
+          },
+          {
+            "label": "Hold latest",
+            "value": 1
+          }
+        ],
+        "instructions": "Live <= .25 / Hold >= .75; middle retains native latch. Recapture: Live, fill one window, Hold."
+      },
+      "bank": "capture",
+      "slot": 7,
+      "source": "programs/capture/mist-freeze.spn"
+    },
+    {
+      "id": "kiln-twins",
+      "name": "Kiln Twins",
+      "category": "Delay",
+      "description": "Independently bend two dark, crunchy delay lines.",
+      "labels": [
+        "Left time (8-469 ms)",
+        "Right time (8-469 ms)",
+        "Feedback (max 0.80)"
+      ],
+      "defaults": [
+        0.32,
+        0.57,
+        0.72
+      ],
+      "help": "Separate left/right times with a short glide. Fixed wet balance; dark saturated repeats. Each line feeds itself.",
+      "origin": "NumberZ original",
+      "sourceSha256": "8b4d2e47a6f3c5236ec70ce0fdc9fc0464e2541bb32d4f636851c9baeb1c7861",
+      "programSha256": "4858601addade185975415c98bc8655261f3f0117fdc1f693aa9cb81c603e483",
+      "bank": "delay-glitch",
+      "slot": 0,
+      "source": "programs/delay-glitch/kiln-twins.spn"
+    },
+    {
+      "id": "crossfire",
+      "name": "Crossfire",
+      "category": "Delay",
+      "description": "Colored repeats ricochet between independently timed stereo lines.",
+      "labels": [
+        "Left time (8-469 ms)",
+        "Right time (8-469 ms)",
+        "Feedback (max 0.80)"
+      ],
+      "defaults": [
+        0.28,
+        0.47,
+        0.7
+      ],
+      "help": "Separate left/right times with a short glide. Fixed wet balance; dark saturated repeats. Feedback crosses to the other line.",
+      "origin": "NumberZ original",
+      "sourceSha256": "5c6753390800b41b7ab5479c9823e21709f8938f4e45e938643bef16396edcee",
+      "programSha256": "906c6f1272536fccd6cf8cd3342ec3d3a0d6233aad0f96e0e94a9672f458a357",
+      "bank": "delay-glitch",
+      "slot": 1,
+      "source": "programs/delay-glitch/crossfire.spn"
+    },
+    {
+      "id": "tape-weather",
+      "name": "Tape Weather",
+      "category": "Delay",
+      "description": "Independent slow wow moves two colored delay loops.",
+      "labels": [
+        "Left time (8-469 ms)",
+        "Right time (8-469 ms)",
+        "Feedback (max 0.80)"
+      ],
+      "defaults": [
+        0.35,
+        0.62,
+        0.68
+      ],
+      "help": "Separate left/right times with a short glide. Fixed wet balance; dark saturated repeats. Independent slow wow adds a small motion to each time.",
+      "origin": "NumberZ original",
+      "sourceSha256": "c6a012849e45e1f81027307a3c0228b2f20e7ab44da6f755b7c480eb10abb18f",
+      "programSha256": "39bf4f80133ee36d0ee5731b84e8dd191cc20b4b045400e5d4fa72950dec050b",
+      "bank": "delay-glitch",
+      "slot": 2,
+      "source": "programs/delay-glitch/tape-weather.spn"
+    },
+    {
+      "id": "afterglow",
+      "name": "Afterglow",
+      "category": "Delay",
+      "description": "Wet repeats step back under the input and return in its gaps.",
+      "labels": [
+        "Left time (8-469 ms)",
+        "Right time (8-469 ms)",
+        "Feedback (max 0.80)"
+      ],
+      "defaults": [
+        0.3,
+        0.55,
+        0.75
+      ],
+      "help": "Separate left/right times with a short glide. Fixed wet balance; dark saturated repeats. The input envelope ducks wet output; feedback continues underneath.",
+      "origin": "NumberZ original",
+      "sourceSha256": "6c2566a5d24feb08dfc5f5392ae32fdff5164a54b8c8ab30fd580259b8062424",
+      "programSha256": "45525abdb4defd45c2d611e467ab971ac7d4cfbb1fd9825961015f8420020151",
+      "bank": "delay-glitch",
+      "slot": 3,
+      "source": "programs/delay-glitch/afterglow.spn"
+    },
+    {
+      "id": "section-relay",
+      "name": "Section Relay",
+      "category": "Glitch",
+      "description": "A completed section relayed as repeated first-half, quarter or eighth slices.",
+      "labels": [
+        "Section (62-498 ms)",
+        "Subdivisions (1/2/4/8)",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.6,
+        0.7,
+        0.7
+      ],
+      "help": "Mono sections advance on their internal clock. Subdivisions repeat the opening 1/2, 1/4 or 1/8 of each completed section. Mix0 preserves stereo dry.",
+      "origin": "NumberZ original",
+      "sourceSha256": "bd5fa7af1f7cb9eb4f765c371c4a7a9a32e81c7d026bf9a582089832a623617c",
+      "programSha256": "a5a2511e56d9484cf956b469640c58f6ee032012128d589f10e819b8253513f9",
+      "bank": "delay-glitch",
+      "slot": 4,
+      "source": "programs/delay-glitch/section-relay.spn"
+    },
+    {
+      "id": "transport-fault",
+      "name": "Transport Fault",
+      "category": "Glitch",
+      "description": "Clocked reverse, half-speed and double-speed jumps through recent audio.",
+      "labels": [
+        "Clock (0.5-8 Hz)",
+        "Transport palette",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.45,
+        0.8,
+        0.65
+      ],
+      "help": "Mono history with an internal clock. Palette0 is delayed unity; increase for reverse, then half/double speed. Triangle windows shape each jump. Mix0 preserves stereo dry.",
+      "origin": "NumberZ original",
+      "sourceSha256": "f50b1f6c90848c45ed1c2f634ce2ea3205edebeda815f62aebbbe8e2a2966998",
+      "programSha256": "9fa0ae55e409ffafc000a1f799a3d6ff41e00662339e10934bec926e83fe9cba",
+      "bank": "delay-glitch",
+      "slot": 5,
+      "source": "programs/delay-glitch/transport-fault.spn"
+    },
+    {
+      "id": "bit-break",
+      "name": "Bit Break",
+      "category": "Glitch",
+      "description": "Buffered sample holds, reduced bit depth, driven edges and rhythmic gaps.",
+      "labels": [
+        "Clock (1-16 Hz)",
+        "Corruption severity",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.45,
+        0.45,
+        0.55
+      ],
+      "help": "Severity0 is a clean 31.25ms mono tap. Higher regions add short audio-rate sample holds, reduced bit depth and drive. The internal event clock adds one or two gaps per four events. Mix0 preserves stereo dry.",
+      "origin": "NumberZ original",
+      "sourceSha256": "6edebf3b0bc6213aced363d1b097acfe3f2d5a7bb683be1ede8241a2833209e6",
+      "programSha256": "f0dcc4657db0576ee20dd4fc948d972d3ceecc87d2bdc728f8eb35329a3dffdd",
+      "bank": "delay-glitch",
+      "slot": 6,
+      "source": "programs/delay-glitch/bit-break.spn"
+    },
+    {
+      "id": "held-wander",
+      "name": "Held Wander",
+      "category": "Glitch",
+      "description": "An autonomous playhead roams a held half-second snapshot.",
+      "labels": [
+        "Traversal clock (0.5-8 Hz)",
+        "Traversal span / palette",
+        "Live / Hold"
+      ],
+      "defaults": [
+        0.4,
+        0.7,
+        0
+      ],
+      "help": "Live captures mono audio; Hold retains the latest half-second. The internal clock moves through unity, reverse, half and double-rate traversal. Span also selects the palette. Return Live then Hold to recapture.",
+      "origin": "NumberZ original",
+      "sourceSha256": "409dbc2f39fed11c48b27529183d5c13b00a52c372966a2d9875bedc7ea5a4d7",
+      "programSha256": "6eea86bbb4348a443b228af7de41331a14dc5dde55120929c2494d4e45b09cf8",
+      "gesture": {
+        "pot": 2,
+        "instructions": "Live <= 0.25; Hold >= 0.75; middle retains the latch.",
+        "choices": [
+          {
+            "label": "Live",
+            "value": 0
+          },
+          {
+            "label": "Hold",
+            "value": 1
+          }
+        ]
+      },
+      "bank": "delay-glitch",
+      "slot": 7,
+      "source": "programs/delay-glitch/held-wander.spn"
+    },
+    {
+      "id": "tape-disintegration",
+      "name": "Tape Disintegration",
+      "category": "Character",
+      "description": "Colored repeats lose detail, wobble and fray with age.",
+      "labels": [
+        "Time",
+        "Age",
+        "Feedback"
+      ],
+      "defaults": [
+        0.35,
+        0.6,
+        0.7
+      ],
+      "help": "Time moves the mono echo; Age darkens the loop and adds wow, short sample holds and reduced resolution. Stereo dry remains at half level, with a fixed repeat balance.",
+      "origin": "NumberZ original",
+      "sourceSha256": "a4fc978dd181a2edcf4cc1fe8f402d06d63f9029d69ce7c39ea3e48d6fb7e849",
+      "programSha256": "dcd479b7da89f4c01f6229358b73d9dc9e751132b7a9f6d4da14277d3780db4e",
+      "bank": "character",
+      "slot": 0,
+      "source": "programs/character/tape-disintegration.spn"
+    },
+    {
+      "id": "resonant-freeze",
+      "name": "Resonant Freeze",
+      "category": "Character",
+      "description": "Capture ringing modes, move their tuning and release into fresh sound.",
+      "labels": [
+        "Tune",
+        "Color",
+        "Live / Hold"
+      ],
+      "defaults": [
+        0.35,
+        0.65,
+        0
+      ],
+      "help": "Tune moves two ringing modes. Color changes their balance and Live damping. Live excites them; Hold retains the ringing and blocks later input. Return Live then Hold to capture new energy. Wet stereo output.",
+      "origin": "NumberZ original",
+      "sourceSha256": "de9da1b7392473c09642e5eea6ded90847e19fa94f6b59511fc03dc81cd57da3",
+      "programSha256": "920ed219d769cc971c985398e0f1fe2626dd31ddef1659c93654f9bdaf682dc6",
+      "gesture": {
+        "pot": 2,
+        "choices": [
+          {
+            "label": "Live",
+            "value": 0
+          },
+          {
+            "label": "Hold",
+            "value": 1
+          }
+        ],
+        "instructions": "Live <= 0.25; Hold >= 0.75; middle retains the latch."
+      },
+      "bank": "character",
+      "slot": 1,
+      "source": "programs/character/resonant-freeze.spn"
+    },
+    {
+      "id": "reverse-clouds",
+      "name": "Reverse Clouds",
+      "category": "Character",
+      "description": "Four overlapping reverse trajectories form two drifting stereo voices.",
+      "labels": [
+        "Grain length",
+        "Wander",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.75,
+        0.65,
+        0.8
+      ],
+      "help": "Four reverse grains overlap in complementary stereo pairs. Grain length changes their period; Wander spreads their source positions. Mix0 preserves stereo dry.",
+      "origin": "NumberZ original",
+      "sourceSha256": "65a9ecb783227e4edab978d9918e715204d638f219c71f4e7efd2e624b771ae8",
+      "programSha256": "2c8beabe681d862e344219107a157c61c54a5994b6c95f7adf2fa82579bd44e1",
+      "bank": "character",
+      "slot": 2,
+      "source": "programs/character/reverse-clouds.spn"
+    },
+    {
+      "id": "bloom-reverb",
+      "name": "Bloom Reverb",
+      "category": "Character",
+      "description": "Diffuse stereo reflections swell into their tail.",
+      "labels": [
+        "Rise",
+        "Decay",
+        "Wet mix"
+      ],
+      "defaults": [
+        0.8,
+        0.85,
+        0.6
+      ],
+      "help": "Rise slows wet attacks after a sufficiently strong onset. Decay sets the diffuse tail. Quiet input re-arms the next onset; sustained phrases share a swell. Mix0 preserves stereo dry.",
+      "origin": "NumberZ original",
+      "sourceSha256": "d77336517ade375b88352273d9fea8e1e00e5867fbc316910fd1333712be8c10",
+      "programSha256": "2d926afa894be59a189750f38b2399ceb0126e050035fdf3c5a4d27dd8d5f986",
+      "bank": "character",
+      "slot": 3,
+      "source": "programs/character/bloom-reverb.spn"
+    },
+    {
+      "id": "feedback-instrument",
+      "name": "Feedback Instrument",
+      "category": "Instrument",
+      "description": "An internally excited tuned feedback voice with bounded drive.",
+      "labels": [
+        "Tune",
+        "Damping",
+        "Excitation / drive"
+      ],
+      "defaults": [
+        0.6,
+        0.35,
+        0.75
+      ],
+      "help": "Tune sets the internally excited loop pitch. Damping softens its tone; Drive excites and pushes feedback toward oscillation. Drive0 lets it decay. Generates a mono voice independently of the audio input.",
+      "origin": "NumberZ original",
+      "sourceSha256": "6552382df09bb443b48e52cfdb8bcbd4f387835ddaca1b0f5847695348bbb797",
+      "programSha256": "54f74f5870b478e9651c269d16d5ca5fa338794de06f493363406c74839cc336",
+      "bank": "character",
+      "slot": 4,
+      "source": "programs/character/feedback-instrument.spn"
+    }
+  ]
+}

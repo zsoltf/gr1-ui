@@ -1,0 +1,142 @@
+; NumberZ original: near-lossless diffuse freeze, native32768Hz.
+; P0 allpass diffusion. P1 wet mix. P2 Live/Hold with hysteresis.
+; Hold blocks new input and changes feedback0.75 to1023/1024: finite slow decay.
+mem apA 179
+mem apB 293
+mem apC 419
+mem tankA 1493
+mem tankB 1867
+mem tankC 2111
+mem tankD 2593
+ldax POT0
+sof 0.5,0.125
+wrax REG18,0.0
+ldax POT2
+sof 1.0,-0.748046875
+skp neg,not_high
+sof 0.0,0.5
+wrax REG19,0.0
+not_high:
+ldax POT2
+sof 1.0,-0.2509765625
+skp gez,mode_ready
+clr
+wrax REG19,0.0
+mode_ready:
+ldax REG19
+sof 0.498046875,0.75
+wrax REG20,0.0
+ldax REG19
+skp zro,live_input
+clr
+skp zro,input_ready
+live_input:
+rdax ADCL,0.015625
+rdax ADCR,0.015625
+input_ready:
+wrax REG21,0.0
+rda tankA#,1.0
+wrax REG0,0.0
+rda tankB#,1.0
+wrax REG1,0.0
+rda tankC#,1.0
+wrax REG2,0.0
+rda tankD#,1.0
+wrax REG3,0.0
+ldax REG0
+wrax REG16,0.0
+rda apA#,1.0
+wrax REG17,1.0
+mulx REG18
+sof -1.0,0.0
+rdax REG16,1.0
+wra apA,1.0
+mulx REG18
+rdax REG17,1.0
+rdfx REG22,0.0009765625
+wrhx REG22,-1.0
+wrax REG4,0.0
+ldax REG1
+wrax REG16,0.0
+rda apB#,1.0
+wrax REG17,1.0
+mulx REG18
+sof -1.0,0.0
+rdax REG16,1.0
+wra apB,1.0
+mulx REG18
+rdax REG17,1.0
+rdfx REG23,0.0009765625
+wrhx REG23,-1.0
+wrax REG5,0.0
+ldax REG2
+wrax REG16,0.0
+rda apC#,1.0
+wrax REG17,1.0
+mulx REG18
+sof -1.0,0.0
+rdax REG16,1.0
+wra apC,1.0
+mulx REG18
+rdax REG17,1.0
+rdfx REG24,0.0009765625
+wrhx REG24,-1.0
+wrax REG6,0.0
+ldax REG3
+rdfx REG25,0.0009765625
+wrhx REG25,-1.0
+wrax REG7,0.0
+rdax REG4,0.5
+rdax REG5,0.5
+rdax REG6,0.5
+rdax REG7,0.5
+mulx REG20
+rdax REG21,1.0
+wra tankA,0.0
+rdax REG4,0.5
+rdax REG5,-0.5
+rdax REG6,0.5
+rdax REG7,-0.5
+mulx REG20
+wra tankB,0.0
+rdax REG4,0.5
+rdax REG5,0.5
+rdax REG6,-0.5
+rdax REG7,-0.5
+mulx REG20
+wra tankC,0.0
+rdax REG4,0.5
+rdax REG5,-0.5
+rdax REG6,-0.5
+rdax REG7,0.5
+mulx REG20
+wra tankD,0.0
+rdax REG4,0.5
+rdax REG6,0.5
+rdfx REG26,0.0078125
+wrhx REG26,-1.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+wrax REG12,0.0
+rdax REG5,0.5
+rdax REG7,-0.5
+rdfx REG27,0.0078125
+wrhx REG27,-1.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+wrax REG13,0.0
+ldax POT1
+sof 1.00390625,0.0
+wrax REG14,0.0
+ldax REG12
+rdax ADCL,-1.0
+mulx REG14
+rdax ADCL,1.0
+wrax DACL,0.0
+ldax REG13
+rdax ADCR,-1.0
+mulx REG14
+rdax ADCR,1.0
+wrax DACR,0.0

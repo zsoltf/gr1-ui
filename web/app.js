@@ -73,7 +73,7 @@ form.addEventListener('submit', async event => {
         download.href = resultUrl;
         download.download = data.filename;
         download.hidden = false;
-        status.textContent = 'Your USB update is ready. Download it and follow step 3.';
+        status.textContent = `Your USB update is ready: ${data.filename}. Download it and follow step 3.`;
         document.querySelector('#package-sha').textContent = data.packageSha256;
         verification.hidden = false;
         finish();
@@ -93,3 +93,19 @@ form.addEventListener('submit', async event => {
     finish();
   }
 });
+// Earlier releases, listed by the Pages deployment; absent in local previews.
+fetch('../versions.json').then(response => response.ok ? response.json() : []).then(versions => {
+  if (!Array.isArray(versions) || !versions.length) return;
+  const list = document.querySelector('#version-list');
+  for (const version of versions) {
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '../' + version.path;
+    link.textContent = version.name;
+    const date = document.createElement('span');
+    date.textContent = 'Released ' + version.published;
+    item.append(link, date);
+    list.append(item);
+  }
+  document.querySelector('#versions').hidden = false;
+}).catch(() => {});

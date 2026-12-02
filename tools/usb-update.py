@@ -12,7 +12,7 @@ core = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(core)
 
 RECOVERY_NAME = 'gr1-use-original.txt'
-RECOVERY_TEXT = b'Keep this file in the root of a USB stick to start the original GR-1 interface.\nRemove it to start the redesigned interface again.\n'
+RECOVERY_TEXT = b'Keep this file, named gr1-use-original.txt, in the root of a USB stick to start\nthe original GR-1 interface. Remove it and restart to start GR-1 Phoenix again.\n'
 
 # Stock's /root/rungr.new still performs the hardware setup and calls run.sh.
 # Select exactly one host, before either host opens audio or the panel UART.
@@ -22,24 +22,41 @@ cd /home/sysop/GR-1/grui || exit 1
 stock() { exec /bin/sh ./run-stock.sh; }
 case "$(uname -m)" in armv7l) ;; *) stock ;; esac
 grep -q 'Raspberry Pi 3 Model B Plus Rev 1.3' /proc/device-tree/model || stock
-# USB mounts can arrive after the service starts. Allow a short boot window.
-for attempt in 1 2 3 4 5; do
-    for drive in /media/usb/.usb0 /media/usb/.usb1 /media/usb/.usb2 /media/usb/.usb3; do
-        [ ! -f "$drive/gr1-use-original.txt" ] || stock
-        for update in "$drive"/gr1_firmware_*.tgz; do
-            [ ! -f "$update" ] || stock
+# usbmount mounts a stick about five seconds after this service starts. Wait
+# while an attached USB disk or partition is not mounted yet, up to 30 seconds.
+pending() {
+    for disk in /sys/block/sd*; do
+        [ -e "$disk" ] || continue
+        parts=$(ls -d "$disk"/sd* 2>/dev/null) || parts=$disk
+        for part in $parts; do
+            grep -q "^/dev/${part##*/} " /proc/mounts || return 0
         done
     done
+    return 1
+}
+attempt=0
+while :; do
+    waiting=0
+    pending && waiting=1
+    for drive in /media/usb/.usb0 /media/usb/.usb1 /media/usb/.usb2 /media/usb/.usb3; do
+        [ ! -f "$drive/gr1-use-original.txt" ] || stock
+    done
+    attempt=$((attempt + 1))
+    [ "$waiting" = 1 ] && [ "$attempt" -le 30 ] || break
     sleep 1
 done
+# An update file on a stick never decides the boot: Phoenix offers it and
+# installs it itself (System > Firmware).
 (cd gr1-ui && sha256sum -c SHA256SUMS >/dev/null 2>&1) || stock
 exec ./gr1-ui/run-device.sh --data-root /media/internal
 '''
 
 RUNTIME = (
     'gr1-ui', 'gr1-nes-worker', 'lib/fceumm_libretro.so',
-    'nes/fceumm-source.tar.gz', 'nes/bridge.c', 'nes/COPYING',
+    'nes/fceumm-source.tar.gz', 'nes/bridge.c', 'nes/ppu-palette-cache.patch', 'nes/COPYING',
     'run-device.sh', 'lib/libSDL2-2.0.so.0', 'lib/libgr.so.1.0.1',
+    'lib/libgr1-resonator.so', 'lib/RINGS-DSP-LICENSE.txt',
+    'lib/NUMBERZ-LICENSE.txt', 'lib/NUMBERZ-SOURCE.tar.gz',
     'fonts/DejaVuSans.ttf', 'fonts/DejaVuSans-Bold.ttf', 'fonts/DejaVuSansCondensed.ttf',
     'FONT-LICENSE.txt', 'FONT-LICENSE-DejaVu-2.37.txt', 'SDL-LICENSE.txt',
     'LICENSE', 'COPYRIGHT', 'THIRD-PARTY-NOTICES.md', 'DEPENDENCY-LICENSES.txt',

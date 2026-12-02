@@ -1,0 +1,89 @@
+; NumberZ original: Cedar Room. Four input allpasses and a stereo cross-fed tank.
+; POT0 Decay: feedback 0.25..0.875. POT1 Tone: alpha 0.125..1.
+; POT2 Wet mix. Input attenuated to 1/8; unequal prime tank lengths.
+; 20 Hz DC blockers in the tank suppress delay-quantization bias.
+mem apL1 113
+mem apL2 337
+mem apR1 179
+mem apR2 431
+mem tankL 3907
+mem tankR 4999
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG6, 0.0
+ldax REG6
+sof 0.625, 0.25
+wrax REG6, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG7, 0.0
+ldax REG7
+sof 0.875, 0.125
+wrax REG7, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG8, 0.0
+ldax ADCL
+sof 0.125, 0.0
+rda apL1#, 0.5
+wrap apL1, -0.5
+rda apL2#, 0.5
+wrap apL2, -0.5
+wrax REG0, 0.0
+ldax ADCR
+sof 0.125, 0.0
+rda apR1#, 0.5
+wrap apR1, -0.5
+rda apR2#, 0.5
+wrap apR2, -0.5
+wrax REG1, 0.0
+clr
+rda tankL#, 1.0
+rdfx REG10, 0.00390625
+wrhx REG10, -1.0
+rdax REG4, -1.0
+mulx REG7
+rdax REG4, 1.0
+wrax REG4, 1.0
+wrax REG2, 0.0
+clr
+rda tankR#, 1.0
+rdfx REG11, 0.00390625
+wrhx REG11, -1.0
+rdax REG5, -1.0
+mulx REG7
+rdax REG5, 1.0
+wrax REG5, 1.0
+wrax REG3, 0.0
+ldax REG3
+mulx REG6
+rdax REG0, 1.0
+wra tankL, 0.0
+ldax REG2
+mulx REG6
+rdax REG1, 1.0
+wra tankR, 0.0
+rdax REG2, 0.75
+rdax REG3, 0.25
+wrax REG0, 0.0
+rdax REG3, 0.75
+rdax REG2, -0.25
+wrax REG1, 0.0
+ldax ADCL
+mulx REG8
+sof -1.0, 0.0
+rdax ADCL, 1.0
+wrax REG9, 0.0
+ldax REG0
+mulx REG8
+rdax REG9, 1.0
+wrax DACL, 0.0
+ldax ADCR
+mulx REG8
+sof -1.0, 0.0
+rdax ADCR, 1.0
+wrax REG9, 0.0
+ldax REG1
+mulx REG8
+rdax REG9, 1.0
+wrax DACR, 0.0

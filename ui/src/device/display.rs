@@ -138,7 +138,7 @@ impl LfoTrace {
 pub struct Display {
     pub waves: [Waveform; 32],
     pub slots: [usize; 4],
-    pub grains: Vec<(f32, f32)>,
+    pub grains: [Vec<super::grains::Grain>; 4],
     pub scan: [f32; 4],
     pub position: [f32; 4],
     pub spray: [f32; 4],
@@ -150,9 +150,12 @@ pub struct Display {
     pub lfo_traces: [LfoTrace; 2],
     pub epoch: Instant,
     lfo_slot: Option<usize>,
+    /// Actual native Matrix sources; absent when active_patch is unavailable.
+    pub modulation: Option<[Option<f32>; 9]>,
     pub amounts: [f32; 4],
     pub record_position: Option<f32>,
     pub trace: bool,
+    grain_trace_at: Option<Instant>,
     pub generation: u64,
 }
 impl Default for Display {
@@ -160,7 +163,7 @@ impl Default for Display {
         Self {
             waves: std::array::from_fn(|_| Waveform::default()),
             slots: [0, 1, 2, 3],
-            grains: Vec::with_capacity(128),
+            grains: std::array::from_fn(|_| Vec::with_capacity(super::grains::MAX_PART_GRAINS)),
             scan: [0.; 4],
             position: [0.; 4],
             spray: [0.; 4],
@@ -171,9 +174,11 @@ impl Default for Display {
             lfo_traces: Default::default(),
             epoch: Instant::now(),
             lfo_slot: None,
+            modulation: None,
             amounts: [0.; 4],
             record_position: None,
             trace: std::env::var_os("GR1_UI_TRACE").is_some(),
+            grain_trace_at: None,
             generation: 0,
         }
     }
@@ -183,6 +188,7 @@ impl Display {
         self.lfo_history.clear();
         self.lfo_traces.iter_mut().for_each(LfoTrace::clear);
         self.lfo_slot = None;
+        self.modulation = None;
         for w in &mut self.waves {
             w.frames = -1;
         }
@@ -197,6 +203,62 @@ pub fn stencil_columns(raw: &[f32], height: i32) -> Vec<(f32, f32)> {
 }
 
 impl Device {
+    pub fn native_envelope_fraction(&self, index: usize) -> f32 {
+        let s = self.states[self.slot()];
+        unsafe {
+            match index {
+                0 => (self.engine.api.conv_lin_time_to_frac)(s.attack_time),
+                1 => (self.engine.api.conv_lin_time_to_frac)(s.decay_time),
+                2 => s.sustain_level,
+                _ => (self.engine.api.conv_exp_time_to_frac)(s.release_time),
+            }
+        }
+    }
+    /// Pinned pure 3.4.4 converters (0x325d8/0x328c4), on the UI caller.
+    /// Their lookup tables require a finite fraction in the closed unit interval.
+    pub fn native_envelope_value(&self, index: usize, fraction: f32) -> f32 {
+        let f = if fraction.is_finite() {
+            fraction.clamp(0., 1.)
+        } else {
+            0.
+        };
+        unsafe {
+            match index {
+                0 | 1 => (self.engine.api.conv_frac_to_lin_time)(f),
+                2 => 100. * f,
+                _ => (self.engine.api.conv_frac_to_exp_time)(f),
+            }
+        }
+    }
+    /// Canonical return positions for each native virtual fader function.
+    /// The live engine's conversion routines own the ADSR time curves.
+    pub fn native_fader_goals(&self) -> [Option<i32>; 16] {
+        let state = self.states[self.slot()];
+        let api = &self.engine.api;
+        let (pitch, levels) = self.engine.voice_controls(self.part());
+        let env = unsafe {
+            [
+                (api.conv_lin_time_to_frac)(state.attack_time),
+                (api.conv_lin_time_to_frac)(state.decay_time),
+                state.sustain_level,
+                (api.conv_exp_time_to_frac)(state.release_time),
+            ]
+        };
+        std::array::from_fn(|n| match n {
+            0..=3 => env[n]
+                .is_finite()
+                .then(|| crate::panel::native_fader_raw(env[n])),
+            4..=7 => pitch[n - 4].map(|q| (6. + (1023 - q) as f64 * 1014. / 1024.).round() as i32),
+            8..=11 => levels[n - 8]
+                .filter(|v| v.is_finite())
+                .map(crate::panel::native_fader_raw),
+            _ => Some(crate::panel::native_fader_raw(
+                self.performance.multis[self.performance.current].part_volumes[n - 12]
+                    .max(0.)
+                    .cbrt(),
+            )),
+        })
+    }
     pub(super) fn poll_display(&mut self) {
         let part = self.part();
         let slot = self.slot();
@@ -206,7 +268,8 @@ impl Device {
             self.display.lfo_slot = Some(slot);
         }
         let now = Instant::now();
-        let lfo_values = self.engine.lfo_outputs();
+        self.display.modulation = self.engine.modulation_outputs();
+        let lfo_values = self.display.modulation.and_then(|v| Some([v[0]?, v[1]?]));
         if let Some(values) = lfo_values {
             self.display.lfo_history.push_back((now, values));
         }
@@ -243,7 +306,7 @@ impl Device {
             ];
             self.display.envelope = [
                 (api.conv_lin_time_to_frac)(state.attack_time),
-                (api.conv_exp_time_to_frac)(state.decay_time),
+                (api.conv_lin_time_to_frac)(state.decay_time),
                 state.sustain_level,
                 (api.conv_exp_time_to_frac)(state.release_time),
             ];
@@ -291,6 +354,7 @@ impl Device {
                     if changed {
                         self.display.generation += 1;
                         self.documents[slot].put("samplesize", frames.max(0) as f32 / 44100.);
+                        self.view.patch(slot);
                     }
                     if self.display.trace && changed {
                         let valid = w
@@ -307,19 +371,38 @@ impl Device {
                     }
                 }
             }
-            let mut x = [0.; 128];
-            let mut y = [0.; 128];
-            let mut count = 0;
-            if self.display.waves[self.display.slots[part]].frames > 0 {
-                (api.gr_get_grain_positions)(-1, x.as_mut_ptr(), y.as_mut_ptr(), &mut count);
+            for (part, enabled) in enabled.iter().enumerate() {
+                let slot = self.display.slots[part];
+                let points = &mut self.display.grains[part];
+                if *enabled != 0
+                    && self.display.waves[slot].frames > 0
+                    && self.states[slot].splmode == 0
+                {
+                    self.engine.read_grains(part, slot, points);
+                } else {
+                    points.clear();
+                }
             }
-            self.display.grains.clear();
-            self.display.grains.extend(
-                x.into_iter()
-                    .zip(y)
-                    .take(count.clamp(0, 128) as usize)
-                    .filter(|(x, y)| x.is_finite() && y.is_finite()),
-            );
+            if self.display.trace
+                && self
+                    .display
+                    .grain_trace_at
+                    .is_none_or(|last| now.duration_since(last).as_secs_f64() >= 1.)
+            {
+                self.display.grain_trace_at = Some(now);
+                for part in 0..4 {
+                    let slot = self.display.slots[part];
+                    let mut counts = [0u16; super::grains::VOICES_PER_PART];
+                    let mut first = [None; super::grains::VOICES_PER_PART];
+                    for grain in &self.display.grains[part] {
+                        let lane = grain.voice as usize - part * super::grains::VOICES_PER_PART;
+                        counts[lane] += 1;
+                        first[lane].get_or_insert((grain.x, grain.y, grain.level));
+                    }
+                    eprintln!("[gr1-grains] t={:.3} part={} slot={} enabled={} sample_frames={} points={} voice_counts={counts:?} first={first:?}",
+                        now.duration_since(self.display.epoch).as_secs_f64(), part+1, slot, enabled[part], self.display.waves[slot].frames, self.display.grains[part].len());
+                }
+            }
         }
     }
 }
@@ -367,6 +450,7 @@ impl Device {
             w.columns = stencil_columns(&w.raw, STENCIL_HEIGHT);
             w.frames = frames;
             self.documents[slot].put("samplesize", frames.max(0) as f32 / 44100.);
+            self.view.patch(slot);
         }
     }
 }

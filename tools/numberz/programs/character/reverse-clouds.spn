@@ -1,0 +1,135 @@
+; NumberZ original: four overlapping reverse grains, two complementary stereo pairs.
+; P0 grain length, P1 age spread, P2 wet mix. Mono history, stereo dry.
+mem history 16385
+skp run,8
+clr
+or $000200
+wrax REG30,0.0
+sof 0.0,0.0625
+wrax REG10,1.0
+wrax REG11,1.0
+wrax REG12,1.0
+wrax REG13,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof -0.0008544921875,0.0009765625
+wrax REG6,0.0
+ldax POT1
+sof 1.00390625,0.0
+wrax REG7,0.0
+ldax POT2
+sof 1.00390625,0.0
+wrax REG8,0.0
+ldax ADCL
+sof 0.5,0.0
+rdax ADCR,0.5
+wra history,0.0
+ldax REG0
+rdax REG6,1.0
+and $3FFFFF
+wrax REG0,0.0
+ldax REG0
+wrax REG5,1.0
+rdax REG1,-1.0
+skp gez,head0_ready
+sof 0.0,0.0625
+wrax REG10,0.0
+head0_ready:
+ldax REG5
+wrax REG1,1.0
+sof 1.0,-0.25
+absa
+sof -2.0,0.5
+sof 1.99993896484375,0.0
+wrax REG9,0.0
+ldax REG10
+rdax REG30,1.0
+wrax REG10,1.0
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG9
+wrax REG14,0.0
+ldax REG0
+sof 1.0,0.125
+and $3FFFFF
+wrax REG5,1.0
+rdax REG2,-1.0
+skp gez,head1_ready
+ldax REG7
+sof 0.0625,0.0625
+wrax REG11,0.0
+head1_ready:
+ldax REG5
+wrax REG2,1.0
+sof 1.0,-0.25
+absa
+sof -2.0,0.5
+sof 1.99993896484375,0.0
+wrax REG9,0.0
+ldax REG11
+rdax REG30,1.0
+wrax REG11,1.0
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG9
+wrax REG15,0.0
+ldax REG0
+sof 1.0,0.25
+and $3FFFFF
+wrax REG5,1.0
+rdax REG3,-1.0
+skp gez,head2_ready
+ldax REG7
+sof 0.125,0.0625
+wrax REG12,0.0
+head2_ready:
+ldax REG5
+wrax REG3,1.0
+sof 1.0,-0.25
+absa
+sof -2.0,0.5
+sof 1.99993896484375,0.0
+wrax REG9,0.0
+ldax REG12
+rdax REG30,1.0
+wrax REG12,1.0
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG9
+wrax REG16,0.0
+ldax REG0
+sof 1.0,0.375
+and $3FFFFF
+wrax REG5,1.0
+rdax REG4,-1.0
+skp gez,head3_ready
+ldax REG7
+sof 0.1875,0.0625
+wrax REG13,0.0
+head3_ready:
+ldax REG5
+wrax REG4,1.0
+sof 1.0,-0.25
+absa
+sof -2.0,0.5
+sof 1.99993896484375,0.0
+wrax REG9,0.0
+ldax REG13
+rdax REG30,1.0
+wrax REG13,1.0
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG9
+wrax REG17,0.0
+ldax REG14
+rdax REG16,1.0
+rdax ADCL,-1.0
+mulx REG8
+rdax ADCL,1.0
+wrax DACL,0.0
+ldax REG15
+rdax REG17,1.0
+rdax ADCR,-1.0
+mulx REG8
+rdax ADCR,1.0
+wrax DACR,0.0

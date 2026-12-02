@@ -1,0 +1,102 @@
+; NumberZ original: clocked reverse/half/double transport of a mono history.
+; POT0 clock.5..8Hz, POT1 event palette (0 unity), POT2 wet.
+mem history 16448
+skp run,5
+clr
+or $000100
+wrax REG30,0.0
+sof 0.0,0.25
+wrax REG5,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof 0.0146484375,0.0009765625
+sof 0.0078125,0.0
+rdax REG0,1.0
+and $3FFFFF
+wrax REG0,1.0
+rdax REG1,-1.0
+skp gez,no_event
+ldax REG2
+sof 1.0,0.125
+and $3FFFFF
+wrax REG2,0.0
+ldax POT1
+sof 1.0,-0.03125
+skp neg,no_event
+ldax REG2
+sof 0.5,0.25
+wrax REG5,0.0
+no_event:
+ldax REG0
+wrax REG1,0.0
+ldax POT1
+sof 1.0,-0.03125
+skp neg,unity
+ldax REG2
+sof 1.0,-0.125
+skp neg,unity
+sof 1.0,-0.125
+skp neg,reverse
+ldax POT1
+sof 1.0,-0.5
+skp neg,unity
+ldax REG2
+sof 1.0,-0.375
+skp neg,half
+ldax REG30
+sof -1.0,0.0
+wrax REG4,0.0
+clr
+skp zro,rate_done
+half:
+ldax REG30
+sof 0.5,0.0
+wrax REG4,0.0
+clr
+skp zro,rate_done
+reverse:
+ldax REG30
+rdax REG30,1.0
+wrax REG4,0.0
+clr
+skp zro,rate_done
+unity:
+clr
+wrax REG4,0.0
+rate_done:
+ldax REG5
+rdax REG4,1.0
+and $3FFFFF
+wrax REG5,1.0
+sof 1.0,0.001953125
+wrax ADDR_PTR,0.0
+rmpa 1.0
+wrax REG24,0.0
+ldax POT1
+sof 1.0,-0.03125
+skp neg,no_window
+ldax REG0
+sof 1.0,-0.25
+absa
+sof -2.0,0.5
+sof 1.99993896484375,0.0
+mulx REG24
+wrax REG24,0.0
+no_window:
+ldax ADCL
+sof 0.5,0.0
+rdax ADCR,0.5
+wra history,0.0
+ldax POT2
+sof 1.00390625,0.0
+wrax REG25,0.0
+ldax REG24
+rdax ADCL,-1.0
+mulx REG25
+rdax ADCL,1.0
+wrax DACL,0.0
+ldax REG24
+rdax ADCR,-1.0
+mulx REG25
+rdax ADCR,1.0
+wrax DACR,0.0

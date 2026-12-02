@@ -61,6 +61,48 @@ impl Journey {
 }
 
 #[test]
+fn position_on_sample_page_strip_does_not_edit_hidden_numeric_focus() {
+    let mut j = Journey::new();
+    j.go(&[SHIFT_SAMPLE]);
+    j.turn_to(Field::Setting("rec_level"));
+    let before = j.value("rec_level");
+    j.go(&[ESC, (22, 255)]);
+    assert!(j.app().sample_ui.strip);
+    assert_eq!(j.value("rec_level"), before);
+}
+
+#[test]
+fn record_focus_follows_transport_then_levels_then_buffer_in_both_directions() {
+    let mut j = Journey::new();
+    j.go(&[SHIFT_SAMPLE]);
+    let expected = [
+        Field::Record,
+        Field::Clear,
+        Field::Save,
+        Field::Setting("sampling"),
+        Field::Setting("loop_rec"),
+        Field::Setting("rec_level"),
+        Field::Setting("monitor"),
+        Field::Setting("sample_size"),
+        Field::Setting("start_mode"),
+    ];
+    for (at, field) in expected.iter().enumerate() {
+        if at > 0 {
+            j.turn(1);
+        }
+        assert_eq!(j.app().sample_field(), *field);
+        assert!(!j.grabbed());
+    }
+    for (at, field) in expected.iter().rev().enumerate() {
+        if at > 0 {
+            j.turn(-1);
+        }
+        assert_eq!(j.app().sample_field(), *field);
+    }
+    assert!(j.app().recording.is_none());
+}
+
+#[test]
 fn j6_records_eight_seconds_and_saves_the_sample_in_seven_presses() {
     let mut j = Journey::new();
     assert_eq!(
@@ -150,7 +192,7 @@ fn j6_takes_five_presses_when_the_page_resumes_on_record() {
 fn record_and_stop_is_the_first_field_and_stays_on_a_part_change() {
     let mut j = Journey::new();
     j.go(&[SHIFT_SAMPLE]);
-    assert_eq!(j.app().sample_ui.focus, [0, 0]);
+    assert_eq!(j.app().sample_ui.focus, [0, 0, 0]);
     assert_eq!(Page::Record.fields()[0], Field::Record);
     assert!(j.app().focus_context().starts_with("sample:Record:Record"));
     j.go(&[PRESS]);
@@ -240,7 +282,7 @@ fn escape_returns_to_the_same_field_from_every_level() {
     j.turn(1);
     assert_eq!(j.app().sample_ui.page, Page::Sample);
     j.go(&[PRESS]);
-    assert_eq!(j.app().sample_field(), Field::Setting("pitch"));
+    assert_eq!(j.app().sample_field(), Field::Copy);
     j.go(&[ESC]);
     j.turn(-1);
     j.go(&[PRESS]);
@@ -265,6 +307,8 @@ fn the_chord_steps_pages_and_a_preset_press_returns_to_the_main_screen() {
     assert_eq!(j.app().sample_ui.page, Page::Sample);
     assert!(!j.app().sample_ui.strip, "the chord enters the page");
     assert_eq!(j.app().screen_id(), 3);
+    j.go(&[SHIFT_SAMPLE]);
+    assert_eq!(j.app().sample_ui.page, Page::Capture);
     j.go(&[SHIFT_SAMPLE]);
     assert_eq!(j.app().sample_ui.page, Page::Record);
     // A grab is dropped without a write: the engine already changed preset.
@@ -374,16 +418,16 @@ fn the_record_and_sample_pages_draw_their_state() {
     let wiper = (16..784)
         .find(|x| pixel(&j.p.painter, *x, 100) == red)
         .expect("a red wiper in the buffer");
-    let at = |seconds: f32| 16. + seconds / 8. * 767.;
+    let at = |seconds: f32| 32. + seconds / 8. * 735.;
     assert!(
         (at(3.21) - 1.0..=at(drawn_by) + 1.0).contains(&(wiper as f32)),
         "wiper at {wiper}"
     );
-    // The Record button reads Stop beside a red square while recording.
-    assert_eq!(pixel(&j.p.painter, 36 + 3, 241 + 3), red);
+    // The Record tile reads Stop under a red square while recording.
+    assert_eq!(pixel(&j.p.painter, 70, 290), red);
     j.go(&[PRESS, SHIFT_SAMPLE]);
     assert_eq!(j.app().sample_ui.page, Page::Sample);
-    assert_ne!(pixel(&j.p.painter, 36 + 3, 241 + 3), red);
+    assert_ne!(pixel(&j.p.painter, 70, 290), red);
 }
 
 #[test]
@@ -433,4 +477,30 @@ fn clear_refuses_a_changed_target_even_without_a_preset_report() {
     );
     assert_eq!(j.app().toast, "Clear cancelled: the focused preset changed");
     assert!(j.app().toast_error);
+}
+
+#[test]
+fn editing_closes_the_focus_brackets_into_a_frame_until_escape() {
+    // Record's Level: focus draws open corners; Select grabs it and the
+    // brackets close; Escape restores the value and opens them again.
+    let mut j = Journey::new();
+    j.go(&[SHIFT_SAMPLE]);
+    j.turn_to(Field::Setting("rec_level"));
+    let orange = VALUE_FOCUS.rgb(j.p.painter.theme, j.p.painter.brightness);
+    let top_middle = |j: &mut Journey| {
+        j.p.app.render(&mut j.p.painter);
+        (258..=261).any(|y| {
+            let i = (y * 800 + 380) * 4;
+            j.p.painter.pixels[i..i + 3] == orange
+        })
+    };
+    assert!(!j.app().encoder_editing());
+    assert!(!top_middle(&mut j), "focus keeps open corners");
+    j.go(&[PRESS]);
+    j.turn(-2);
+    assert!(j.grabbed() && j.app().encoder_editing());
+    assert!(top_middle(&mut j), "the grabbed dial's frame is closed");
+    j.go(&[ESC]);
+    assert!(!j.app().encoder_editing());
+    assert!(!top_middle(&mut j), "Escape opens the corners again");
 }

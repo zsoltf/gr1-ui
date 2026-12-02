@@ -16,6 +16,14 @@ pub(super) enum Target {
 pub(super) struct Listing {
     pub job: ListingJob,
     pub target: Target,
+    /// A relist after an operation (paste, rename, new folder, delete,
+    /// unmount) rather than the player's browsing: it never says "Folder
+    /// listed", so the operation's own result stays the notice.
+    pub relist: bool,
+    /// The result a relist gives back when it ends, taken when its progress
+    /// first replaces it; `progress_shown` records that this happened.
+    pub kept: Option<(String, bool)>,
+    pub progress_shown: bool,
 }
 
 impl App {
@@ -26,7 +34,7 @@ impl App {
         job: Option<ListingJob>,
     ) -> Result<(), String> {
         result?;
-        self.cancel_listing();
+        self.drop_listing();
         let at_locations = self.perf.files.at_locations;
         let names = self
             .files_ui
@@ -44,7 +52,7 @@ impl App {
         self.perf_files_focus_opt(None);
         self.perf_files_relist();
         if let Some(job) = job {
-            self.begin_listing(
+            self.begin_relist(
                 job,
                 Target::Files {
                     path,
@@ -55,17 +63,42 @@ impl App {
         }
         Ok(())
     }
+    /// The player's browsing: progress, then "Folder listed".
     pub(super) fn begin_listing(&mut self, job: ListingJob, target: Target) {
-        self.files_ui.preview_due = None;
-        self.files_ui.listing = Some(Listing { job, target });
+        self.start_listing_job(job, target, false);
         self.notify("Listing folder: 0 entries");
+    }
+    /// Re-read a folder an operation just changed. The operation reports its
+    /// result before or after this call; the relist keeps that result.
+    pub(super) fn begin_relist(&mut self, job: ListingJob, target: Target) {
+        self.start_listing_job(job, target, true);
+    }
+    fn start_listing_job(&mut self, job: ListingJob, target: Target, relist: bool) {
+        self.files_ui.preview_due = None;
+        self.files_ui.listing = Some(Listing {
+            job,
+            target,
+            relist,
+            kept: None,
+            progress_shown: false,
+        });
         self.navigation_dirty = true;
     }
+    /// The player's input stopped a running listing: say so.
     pub(super) fn cancel_listing(&mut self) -> bool {
-        if self.files_ui.listing.take().is_none() {
+        if !self.drop_listing() {
             return false;
         }
         self.notify("Listing cancelled");
+        true
+    }
+    /// A listing ends with the view it served (overlay closed, Perf closed,
+    /// unmount, exit): no notice, so it cannot replace the outcome just
+    /// reported, such as "Saved ...".
+    pub(super) fn drop_listing(&mut self) -> bool {
+        if self.files_ui.listing.take().is_none() {
+            return false;
+        }
         self.navigation_dirty = true;
         true
     }
@@ -76,12 +109,32 @@ impl App {
         let result = listing.job.poll();
         let progress = listing.job.progress();
         let Some(result) = result else {
+            // Input waits for the listing, so its progress shows even for a
+            // relist; the result it covers comes back at the end.
+            let showing = (Instant::now() < self.toast_until && !self.toast.is_empty())
+                .then(|| (self.toast.clone(), self.toast_error));
+            let listing = self.files_ui.listing.as_mut().unwrap();
+            if listing.relist && !listing.progress_shown {
+                listing.kept = showing;
+            }
+            listing.progress_shown = true;
             self.notify(&format!("Listing folder: {progress} entries"));
             return true;
         };
         let listing = self.files_ui.listing.take().unwrap();
         match result {
-            Ok(folders) => self.finish_listing(listing.target, folders),
+            Ok(folders) => {
+                self.finish_listing(listing.target, folders);
+                if !listing.relist {
+                    self.notify("Folder listed");
+                } else if let Some((text, error)) = listing.kept {
+                    self.notify(&text);
+                    self.toast_error = error;
+                } else if listing.progress_shown {
+                    // Progress no longer applies; there was no result to keep.
+                    self.toast_until = Instant::now();
+                }
+            }
             Err(e) => self.error(&e),
         }
         self.navigation_dirty = true;
@@ -117,7 +170,6 @@ impl App {
                 self.perf_files_relist();
             }
         }
-        self.notify("Folder listed");
     }
 }
 
@@ -257,6 +309,91 @@ mod tests {
             }
             println!("{} listing: real 251-entry folder {}, progress=12, Escape={elapsed:?}, prior folder/focus retained; resumed listing completed", if browser { "U2" } else { "U4" }, path);
         }
+    }
+
+    #[test]
+    fn a_relist_after_an_operation_keeps_its_result_and_browsing_says_folder_listed() {
+        let scratch = Scratch::new();
+        for i in 0..20 {
+            fs::write(scratch.0.join(format!("file-{i}.txt")), b"fixture").unwrap();
+        }
+        let path = scratch.0.to_string_lossy().into_owned();
+        let target = || Target::Files {
+            path: path.clone(),
+            focus: None,
+            at_locations: false,
+        };
+        let finish = |p: &mut Panel| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while p.app.files_ui.listing.is_some() && Instant::now() < deadline {
+                p.app.listing_frame();
+                std::thread::yield_now();
+            }
+            assert!(p.app.files_ui.listing.is_none());
+        };
+        let mut p = Panel::new();
+        p.events(&[(12, 0), (12, 0), (12, 0), (12, 0)]);
+        // A paste reports after its relist starts; the relist is still
+        // reading when the next frame comes, so its progress shows, then the
+        // paste's result returns.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let job = ListingJob::controlled(scratch.0.clone(), vec![scratch.0.clone()], move |n| {
+            if n == 5 {
+                entered_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+        });
+        p.app.begin_relist(job, target());
+        p.app.notify("Copied 2 items into perf");
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        p.app.listing_frame();
+        assert_eq!(p.app.toast, "Listing folder: 5 entries");
+        release_tx.send(()).unwrap();
+        finish(&mut p);
+        assert_eq!(p.app.files.len(), 20);
+        assert_eq!(
+            (p.app.toast.as_str(), p.app.toast_error),
+            ("Copied 2 items into perf", false)
+        );
+        assert!(Instant::now() < p.app.toast_until);
+        // A failure reported before the relist stays a failure.
+        p.app.error("Copy failed: no space left");
+        p.app.begin_relist(
+            ListingJob::start(scratch.0.clone(), vec![scratch.0.clone()]),
+            target(),
+        );
+        finish(&mut p);
+        assert_eq!(
+            (p.app.toast.as_str(), p.app.toast_error),
+            ("Copy failed: no space left", true)
+        );
+        // A relist with no result to keep leaves no stale progress behind.
+        p.app.toast_until = Instant::now();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let job = ListingJob::controlled(scratch.0.clone(), vec![scratch.0.clone()], move |n| {
+            if n == 5 {
+                entered_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+        });
+        p.app.begin_relist(job, target());
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        p.app.listing_frame();
+        release_tx.send(()).unwrap();
+        finish(&mut p);
+        assert!(Instant::now() >= p.app.toast_until, "{}", p.app.toast);
+        // The player's own browsing still ends with "Folder listed".
+        p.app.notify("Copied 2 items into perf");
+        p.app.begin_listing(
+            ListingJob::start(scratch.0.clone(), vec![scratch.0.clone()]),
+            target(),
+        );
+        finish(&mut p);
+        assert_eq!(p.app.toast, "Folder listed");
     }
 
     #[test]

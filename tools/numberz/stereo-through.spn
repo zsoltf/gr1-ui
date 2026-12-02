@@ -1,0 +1,6 @@
+; Stereo passthrough for checking input/output wiring. No controls.
+; ADCL -> DACL; ADCR -> DACR. No feedback or delay memory.
+ldax ADCL
+wrax DACL, 0.0
+ldax ADCR
+wrax DACR, 0.0

@@ -188,7 +188,7 @@ pub fn catalog() -> Vec<Setting> {
             &format!("zone{i}_offset"),
             "Patch",
             "Keyboard",
-            &format!("Area {i}: position offset"),
+            &format!("Area {}: position offset", i + 1),
             (0., 100., 1., 0., "%"),
             "Offset sample position for this keyboard area.",
         ));
@@ -196,7 +196,7 @@ pub fn catalog() -> Vec<Setting> {
             &format!("zone{i}_scale"),
             "Patch",
             "Keyboard",
-            &format!("Area {i}: keyboard -> position"),
+            &format!("Area {}: keyboard -> position", i + 1),
             (-100., 100., 1., 0., "%"),
             "Map keyboard pitch to a position offset within this area.",
         ));
@@ -204,7 +204,7 @@ pub fn catalog() -> Vec<Setting> {
             &format!("zone{i}_pitch"),
             "Patch",
             "Keyboard",
-            &format!("Area {i}: pitch enabled"),
+            &format!("Area {}: pitch enabled", i + 1),
             true,
             "Allow played notes to change pitch in this keyboard area.",
         ));
@@ -340,12 +340,314 @@ pub fn catalog() -> Vec<Setting> {
         s.group = group;
         s.label = label.into();
     }
+    let resonator = vec![
+        toggle(
+            "rings_enabled",
+            "Resonator",
+            "Master",
+            "Enabled",
+            false,
+            "Optional master resonator",
+        ),
+        toggle(
+            "rings_bypass",
+            "Resonator",
+            "Master",
+            "Bypass",
+            false,
+            "Aligned dry bypass",
+        ),
+        choice(
+            "rings_model",
+            "Resonator",
+            "Master",
+            "Model",
+            &["Modal", "Sympathetic", "String"],
+            "Resonate model",
+        ),
+        choice(
+            "rings_voices",
+            "Resonator",
+            "Master",
+            "Voices",
+            &["1", "2", "4"],
+            "Resonator voices",
+        ),
+        number(
+            "rings_mix",
+            "Resonator",
+            "Master",
+            "Mix",
+            (0., 100., 1., 35., "%"),
+            "Wet mix",
+        ),
+        number(
+            "rings_note",
+            "Resonator",
+            "Sound",
+            "Pitch",
+            (24., 96., 1., 48., "MIDI"),
+            "Resonator pitch",
+        ),
+        number(
+            "rings_width",
+            "Resonator",
+            "Master",
+            "Width",
+            (0., 100., 1., 0., "%"),
+            "Centered wet sound to original output spread",
+        ),
+        number(
+            "rings_structure",
+            "Resonator",
+            "Sound",
+            "Structure",
+            (0., 100., 1., 35., "%"),
+            "Resonator structure",
+        ),
+        number(
+            "rings_brightness",
+            "Resonator",
+            "Sound",
+            "Brightness",
+            (0., 100., 1., 65., "%"),
+            "Resonator brightness",
+        ),
+        number(
+            "rings_damping",
+            "Resonator",
+            "Sound",
+            "Damping",
+            (0., 100., 1., 70., "%"),
+            "Resonator damping",
+        ),
+        number(
+            "rings_position",
+            "Resonator",
+            "Sound",
+            "Position",
+            (0., 100., 1., 30., "%"),
+            "Excitation position",
+        ),
+    ];
+    v.extend(resonator);
+    for (i, id) in crate::motion::IDS.into_iter().enumerate() {
+        let group = if i < 6 { "Drift" } else { "Scatter" };
+        let label = crate::motion::LABELS[i];
+        if matches!(i, 0 | 6) {
+            v.push(toggle(
+                id,
+                "Resonator",
+                group,
+                label,
+                false,
+                "Original modulation source",
+            ));
+        } else {
+            let (lo, hi, step) = crate::motion::parameter_range(i);
+            v.push(number(
+                id,
+                "Resonator",
+                group,
+                label,
+                (
+                    lo,
+                    hi,
+                    step,
+                    crate::motion::DEFAULTS[i],
+                    if matches!(i, 1 | 7) {
+                        "Hz"
+                    } else if i == 12 {
+                        ""
+                    } else {
+                        "%"
+                    },
+                ),
+                "Independent modulation control",
+            ));
+        }
+    }
+    v.push(toggle(
+        "envelope_enabled",
+        "Resonator",
+        "Envelope",
+        "Enabled",
+        false,
+        "Audio envelope source",
+    ));
+    for (id, label, default, unit) in [
+        ("envelope_attack", "Attack", 10., "ms"),
+        ("envelope_release", "Release", 150., "ms"),
+        ("envelope_sensitivity", "Sensitivity", 0., "dB"),
+    ] {
+        let (lo, hi, step) = crate::follower::range(id).unwrap();
+        v.push(number(
+            id,
+            "Resonator",
+            "Envelope",
+            label,
+            (lo, hi, step, default, unit),
+            "Envelope detector control",
+        ));
+    }
+    let sources: Vec<_> = std::iter::once("None")
+        .chain(crate::motion::SOURCE_LABELS)
+        .collect();
+    let targets: Vec<_> = std::iter::once("None")
+        .chain((0..crate::motion::TARGET_COUNT).map(crate::motion::target_name))
+        .collect();
+    // Retain the original slot controls; source-first patching addresses all56
+    // pairs directly and does not expose a second list of storage slots.
+    for row in 0..crate::motion::LEGACY_ROUTE_COUNT {
+        v.push(choice(
+            &format!("motion_route_{row}_source"),
+            "Resonator",
+            "Routes",
+            "Source",
+            &sources,
+            "Modulation source",
+        ));
+        v.push(choice(
+            &format!("motion_route_{row}_target"),
+            "Resonator",
+            "Routes",
+            "Destination",
+            &targets,
+            "Resonate destination",
+        ));
+        v.push(number(
+            &format!("motion_route_{row}_amount"),
+            "Resonator",
+            "Routes",
+            "Depth",
+            (-100., 100., 1., 0., "%"),
+            "Signed change at full source output",
+        ));
+    }
+    let sound = crate::resonator::Sound::default();
+    for setting in &mut v {
+        if let Some(value) = sound.get(&setting.id) {
+            setting.default = value;
+        }
+    }
+    for (i, id) in crate::post_fx::IDS.iter().enumerate() {
+        let names = [
+            "Breathe",
+            "Breathe L mode",
+            "Breathe R mode",
+            "Breathe L shape",
+            "Breathe R shape",
+            "Breathe L amount",
+            "Breathe R amount",
+            "Breathe L response",
+            "Breathe R response",
+            "Breathe L level",
+            "Breathe R level",
+            "Grime",
+            "Drive",
+            "Noise",
+            "Grime mix",
+            "Delay",
+            "Delay time",
+            "Delay feedback",
+            "Delay mix",
+            "Reverb",
+            "Reverb time",
+            "Reverb damping",
+            "Reverb mix",
+            "Bands",
+            "Band 1 frequency",
+            "Band 1 resonance",
+            "Band 1 level",
+            "Band 2 frequency",
+            "Band 2 resonance",
+            "Band 2 level",
+            "Band 3 frequency",
+            "Band 3 resonance",
+            "Band 3 level",
+            "Bands mix",
+            "Noise freq",
+            "Breathe control link",
+            "Excite sensitivity",
+            "Noise filter",
+            "FX 1",
+            "FX 1 program",
+            "FX 1 pot 1",
+            "FX 1 pot 2",
+            "FX 1 pot 3",
+            "FX 1 mix",
+        ];
+        let label = names[i];
+        let mut setting = if [0, 11, 15, 19, 23, 35, 38].contains(&i) {
+            toggle(id, "Filters", "Post effects", label, false, "")
+        } else if i == 39 {
+            let names = crate::numberz::programs()
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>();
+            choice(id, "Filters", "Post effects", label, &names, "")
+        } else if i == 37 {
+            choice(
+                id,
+                "Filters",
+                "Post effects",
+                label,
+                &["Low-pass", "Band-pass"],
+                "",
+            )
+        } else if i == 1 || i == 2 {
+            choice(
+                id,
+                "Filters",
+                "Post effects",
+                label,
+                &["Comp", "Vactrol", "Follow"],
+                "",
+            )
+        } else {
+            let (lo, hi, step) = crate::post_fx::range(i);
+            number(
+                id,
+                "Filters",
+                "Post effects",
+                label,
+                (
+                    lo,
+                    hi,
+                    step,
+                    crate::post_fx::DEFAULTS[i],
+                    if i == 16 {
+                        "ms"
+                    } else if i == 36 {
+                        "dB"
+                    } else {
+                        "%"
+                    },
+                ),
+                "",
+            )
+        };
+        setting.default = crate::post_fx::DEFAULTS[i];
+        v.push(setting);
+    }
     v
 }
 
 /// The Patch root's pages .
-pub const PATCH_PAGES: [&str; 10] = [
-    "Macros", "Play", "Timing", "Shape", "FX", "Voices", "Keys", "Matrix", "LFO 1", "LFO 2",
+pub const PATCH_PAGES: [&str; 13] = [
+    "Macros",
+    "Resonator",
+    "Filters",
+    "Play",
+    "Timing",
+    "Shape",
+    "FX",
+    "Voices",
+    "Keys",
+    "Matrix",
+    "LFO 1",
+    "LFO 2",
+    "Audio Matrix",
 ];
 
 /// Where the Patch root shows each patch and modulation setting , in focus order within each group: id, page, group and the
@@ -358,17 +660,17 @@ pub fn placement() -> Vec<(String, &'static str, &'static str, String)> {
     for (id, label) in [
         ("sample_mode", "Sample mode"),
         ("pitch", "Pitch"),
-        ("tape_slew", "Tape slew"),
         ("patch_volume", "Patch volume"),
+        ("tape_slew", "Tape slew"),
         ("spawn", "Spawn mode"),
     ] {
         put(id, "Play", "Playback", label);
     }
     for (id, label) in [
-        ("stealing", "Stealing threshold"),
         ("anti_alias", "Anti-aliasing"),
         ("glide", "Granular glide"),
         ("sample_loop", "Loop confinement"),
+        ("stealing", "Stealing threshold"),
     ] {
         put(id, "Play", "Grains", label);
     }
@@ -381,8 +683,8 @@ pub fn placement() -> Vec<(String, &'static str, &'static str, String)> {
         put(id, "Timing", "Grains", label);
     }
     for (id, label) in [
-        ("scan_key", "Key sync"),
         ("scan_mode", "Mode"),
+        ("scan_key", "Key sync"),
         ("scan_loop", "Loop confinement"),
         ("scan_clock", "Clock sync"),
         ("scan_mul", "Multiplier"),
@@ -431,9 +733,9 @@ pub fn placement() -> Vec<(String, &'static str, &'static str, String)> {
     }
     for (id, label) in [
         ("responds", "Responds to Play"),
+        ("free_scale", "Free scale"),
         ("root", "Slider root note"),
         ("range", "Slider range"),
-        ("free_scale", "Free scale"),
     ] {
         put(id, "Voices", "Play mode", label);
     }
@@ -450,7 +752,7 @@ pub fn placement() -> Vec<(String, &'static str, &'static str, String)> {
     ] {
         put(id, "Keys", "Keyboard", label);
     }
-    for (i, group) in ["Area 0", "Area 1", "Area 2"].into_iter().enumerate() {
+    for (i, group) in ["Area 1", "Area 2", "Area 3"].into_iter().enumerate() {
         put(&format!("zone{i}_offset"), "Keys", group, "Position offset");
         put(&format!("zone{i}_scale"), "Keys", group, "Keys to position");
         put(&format!("zone{i}_pitch"), "Keys", group, "Pitch");
@@ -469,19 +771,29 @@ pub fn placement() -> Vec<(String, &'static str, &'static str, String)> {
             ("wave", "Wave"),
             ("rate", "Rate"),
             ("amount", "Amount"),
+            ("quant", "Phase quantize"),
+            ("max", "Max frequency"),
             ("sync", "Clock sync"),
             ("mul", "Multiplier"),
             ("div", "Divider"),
             ("key", "Key sync"),
-            ("max", "Max frequency"),
             ("wheel", "Mod wheel to amount"),
-            ("quant", "Phase quantize"),
         ] {
             put(&format!("lfo{i}_{suffix}"), page, page, label);
+            if suffix == "amount" {
+                put(
+                    if i == 1 { "crossmod" } else { "lfo_delay" },
+                    page,
+                    page,
+                    if i == 1 {
+                        "Cross-mod to LFO 2"
+                    } else {
+                        "LFO 2 to delay sync"
+                    },
+                );
+            }
         }
     }
-    put("crossmod", "LFO 1", "LFO 1", "Cross-mod to LFO 2");
-    put("lfo_delay", "LFO 2", "LFO 2", "LFO 2 to delay sync");
     v
 }
 pub const SOURCES: [&str; 9] = [

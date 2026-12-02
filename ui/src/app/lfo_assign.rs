@@ -59,6 +59,7 @@ impl App {
     pub(super) fn control_base(&self, control: Control) -> f32 {
         match control.0 {
             0..=8 => self.macro_base(Target(control.0)),
+            26..=29 => self.volumes[control.0 - 26],
             12 => self.device.as_ref().map_or_else(
                 || self.system.get(control.id()).copied().unwrap_or(100.),
                 |d| d.master_volume(),
@@ -251,7 +252,7 @@ impl App {
             Face::Bold,
             30,
             328,
-            22,
+            20,
             &format!("LFO {} mapping", s.context.source - 3),
             INK,
         );

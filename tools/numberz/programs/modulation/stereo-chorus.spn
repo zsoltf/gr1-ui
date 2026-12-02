@@ -1,0 +1,42 @@
+; NumberZ original. Standard moving-delay/window recurrences; no imported program code.
+; Native reference clock32768Hz. CHO interpolation/range has SDK fidelity limits.
+; stereo-chorus: POT0 rate, POT1 depth, POT2 wet. Fractional sine delay; stereo inputs retained.
+mem left 3073
+mem right 3073
+skp run,1
+wlds SIN0,20,512
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG20
+sof 0.087890625,0.009765625
+wrax SIN0_RATE,0.0
+ldax REG21
+sof 0.03125,0.0
+wrax SIN0_RANGE,0.0
+ldax ADCL
+wra left,0.0
+ldax ADCR
+wra right,0.0
+cho rda,SIN0,REG|COMPC,left+768
+cho rda,SIN0,0,left+768+1
+wrax REG1,0.0
+ldax REG1
+rdax ADCL, -1.0
+mulx REG22
+rdax ADCL, 1.0
+wrax DACL, 0.0
+cho rda,SIN0,REG|COMPC|COS,right+768
+cho rda,SIN0,COS,right+768+1
+wrax REG1,0.0
+ldax REG1
+rdax ADCR, -1.0
+mulx REG22
+rdax ADCR, 1.0
+wrax DACR, 0.0

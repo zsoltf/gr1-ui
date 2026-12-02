@@ -1,2 +1,2 @@
-Keep this file in the root of a USB stick to start the original GR-1 interface.
-Remove it to start the redesigned interface again.
+Keep this file, named gr1-use-original.txt, in the root of a USB stick to start
+the original GR-1 interface. Remove it and restart to start GR-1 Phoenix again.

@@ -1,0 +1,50 @@
+; NumberZ original: Pendulum Tremolo. Linked through opposing triangle amplitude LFOs.
+; POT0 Rate 0.5..8 Hz. POT1 Depth. POT2 Stereo spread (0 linked, 1 opposing).
+; No delay RAM, input pitch and stereo routing remain intact.
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG1, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG2, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG3, 0.0
+; Half-scale wrapping phase: 0.5..8 Hz at 32768 Hz.
+ldax REG1
+sof 0.0146484375, 0.0009765625
+sof 0.0078125, 0.0
+rdax REG0, 1.0
+and $3FFFFF
+wrax REG0, 1.0
+sof 1.0, -0.25
+absa
+sof -2.0, 0.5
+sof 1.99993896484375, 0.0
+wrax REG4, 0.0
+clr
+or $7FFFFF
+; Two unit subtractions avoid clipping the intermediate scaled register.
+rdax REG4, -1.0
+rdax REG4, -1.0
+mulx REG3
+rdax REG4, 1.0
+wrax REG5, 0.0
+ldax REG4
+mulx REG2
+wrax REG6, 0.0
+clr
+or $7FFFFF
+rdax REG2, -1.0
+rdax REG6, 1.0
+mulx ADCL
+wrax DACL, 0.0
+ldax REG5
+mulx REG2
+wrax REG6, 0.0
+clr
+or $7FFFFF
+rdax REG2, -1.0
+rdax REG6, 1.0
+mulx ADCR
+wrax DACR, 0.0

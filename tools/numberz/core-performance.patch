@@ -1,0 +1,465 @@
+--- a/src/core/engine.cpp
++++ b/src/core/engine.cpp
+@@ -14,6 +14,8 @@
+ constexpr int32_t Q23_ONE = 1 << 23;
+ constexpr int32_t Q23_MAX = Q23_ONE - 1;
+ constexpr int32_t Q23_MIN = -Q23_ONE;
++// Exact binary64 predecessor of 1.0, as used by the upstream ADC and EXP.
++constexpr double BELOW_ONE = 0x1.fffffffffffffp-1;
+ constexpr uint32_t DELAY_MASK = FV1_DELAY_WORDS - 1;
+ constexpr uint64_t FNV_OFFSET = UINT64_C(14695981039346656037);
+ constexpr uint64_t FNV_PRIME  = UINT64_C(1099511628211);
+@@ -55,6 +57,25 @@
+ constexpr uint8_t OP_JAM  = 0x13;
+ constexpr uint8_t OP_CHO  = 0x14;
+
++// Internal decoded forms only; raw opcodes and debug traces stay unchanged.
++constexpr uint8_t EXEC_WRAX_ZERO = 21;
++constexpr uint8_t EXEC_RDAX_ONE = 22;
++constexpr uint8_t EXEC_RDFX_ZERO = 23;
++constexpr uint8_t EXEC_WRA_ZERO = 24;
++constexpr uint8_t EXEC_AND_ZERO = 25;
++constexpr uint8_t EXEC_SOF_ZERO = 26;
++
++// Normal audio can execute adjacent WRAX reg,0 and LDAX reg together.
++// The original opcodes remain independently addressable for skips and debug.
++constexpr uint8_t EXEC_STORE_LOAD = 27;
++constexpr uint8_t EXEC_WRAX_ONE = 28;
++constexpr uint8_t EXEC_RDA_ONE = 29;
++constexpr uint8_t EXEC_RDAX_NEG_ONE = 30;
++constexpr uint8_t EXEC_SOF_ONE = 31;
++// Rejected loads may leave the offending raw opcode in an already-live
++// program. Map it to the switch default, outside all decoded forms.
++constexpr uint8_t EXEC_INVALID = 255;
++
+ constexpr uint8_t SKP_NEG = 0x01;
+ constexpr uint8_t SKP_GEZ = 0x02;
+ constexpr uint8_t SKP_ZRO = 0x04;
+@@ -77,18 +98,33 @@
+     return static_cast<int32_t>(x);
+ }
+
+-inline int32_t sign_extend(uint32_t x, unsigned bits) {
++// Instruction sums are at most two signed Q1.23 values. Scaled products
++// fit in 26 bits after their fixed-point shift (Q1.9, Q1.14 or Q1.23).
++inline int32_t sat_word(int32_t x) {
++    return std::clamp(x, Q23_MIN, Q23_MAX);
++}
++
++constexpr int32_t sign_extend(uint32_t x, unsigned bits) {
+     const uint32_t m = 1u << (bits - 1u);
+     x &= (1u << bits) - 1u;
+     return static_cast<int32_t>((x ^ m) - m);
+ }
+
+ inline int32_t mul_q(int32_t value, int32_t coefficient, unsigned frac_bits) {
+-    return sat24((static_cast<int64_t>(value) * coefficient) >> frac_bits);
++    const int32_t result = static_cast<int32_t>((static_cast<int64_t>(value) * coefficient) >> frac_bits);
++    const int32_t unity = 1 << frac_bits;
++    // A Q1.23 word times a coefficient in (-1, 1] already fits Q1.23.
++    // Keep -1 on the saturating path: -1 times -1 must clamp to Q23_MAX.
++    // Only specialize compiled literals; the interpreter needs no new branch.
++    if (__builtin_constant_p(coefficient) && coefficient > -unity && coefficient <= unity) {
++        return result;
++    }
++    return sat_word(result);
+ }
+
+ inline int32_t mul_q23(int32_t a, int32_t b) {
+-    return sat24((static_cast<int64_t>(a) * b) >> 23);
++    // The full Q1.23 product can only exceed its upper endpoint.
++    return std::min(static_cast<int32_t>((static_cast<int64_t>(a) * b) >> 23), Q23_MAX);
+ }
+
+ inline int32_t float_to_q23(float x) {
+@@ -97,7 +133,7 @@
+     // behavior instead: NaN becomes digital silence and infinities saturate.
+     if (std::isnan(x)) return 0;
+     if (std::isinf(x)) return x > 0.0f ? Q23_MAX : Q23_MIN;
+-    const double c = std::clamp(static_cast<double>(x), -1.0, std::nextafter(1.0, 0.0));
++    const double c = std::clamp(static_cast<double>(x), -1.0, BELOW_ONE);
+     return sat24(static_cast<int64_t>(std::llround(c * static_cast<double>(Q23_ONE))));
+ }
+
+@@ -106,16 +142,16 @@
+ }
+
+ inline int32_t quantize_pot(float x) {
+-    if (std::isnan(x)) x = 0.0f;
+-    else if (std::isinf(x)) x = x > 0.0f ? 1.0f : 0.0f;
+-    const float c = std::clamp(x, 0.0f, 1.0f);
+-    const int code = std::clamp(static_cast<int>(std::lround(c * 511.0f)), 0, 511);
++    // fv1_set_pots stores finite values in [0, 1]. Multiply at sample
++    // time so a change to the floating-point rounding mode is honored.
++    const int code = static_cast<int>(std::lround(x * 511.0f));
+     return code << 14; // code / 512 in Q1.23, max = 0.998046875
+ }
+
+ struct DecodedInstruction {
+     uint32_t raw{};
+     uint8_t opcode{};
++    uint8_t execution_opcode{};
+     uint8_t reg{};
+     uint8_t flags{};
+     uint8_t lfo{};
+@@ -127,7 +163,7 @@
+     int32_t b{};
+ };
+
+-DecodedInstruction decode(uint32_t raw) {
++constexpr DecodedInstruction decode(uint32_t raw) {
+     DecodedInstruction d{};
+     d.raw = raw;
+     d.opcode = static_cast<uint8_t>(raw & 0x1fu);
+@@ -194,6 +230,17 @@
+         default:
+             break;
+     }
++    d.execution_opcode = d.opcode <= OP_CHO ? d.opcode : EXEC_INVALID;
++    if (d.opcode == OP_WRAX && d.a == 0) d.execution_opcode = EXEC_WRAX_ZERO;
++    if (d.opcode == OP_RDAX && d.a == 16384) d.execution_opcode = EXEC_RDAX_ONE;
++    if (d.opcode == OP_RDFX && d.a == 0) d.execution_opcode = EXEC_RDFX_ZERO;
++    if (d.opcode == OP_WRA && d.a == 0) d.execution_opcode = EXEC_WRA_ZERO;
++    if (d.opcode == OP_AND && d.a == 0) d.execution_opcode = EXEC_AND_ZERO;
++    if (d.opcode == OP_SOF && d.a == 0) d.execution_opcode = EXEC_SOF_ZERO;
++    if (d.opcode == OP_WRAX && d.a == 16384) d.execution_opcode = EXEC_WRAX_ONE;
++    if (d.opcode == OP_RDA && d.a == 512) d.execution_opcode = EXEC_RDA_ONE;
++    if (d.opcode == OP_RDAX && d.a == -16384) d.execution_opcode = EXEC_RDAX_NEG_ONE;
++    if (d.opcode == OP_SOF && d.a == 16384) d.execution_opcode = EXEC_SOF_ONE;
+     return d;
+ }
+
+@@ -211,8 +258,8 @@
+         // fixed-point integrator. The RATE register's upper bits define the
+         // recurrence coefficient.
+         const int32_t k = rate_raw >> 8;
+-        const int32_t new_cos = sat24(static_cast<int64_t>(cos) + mul_q23(sin, k));
+-        const int32_t new_sin = sat24(static_cast<int64_t>(sin) - mul_q23(new_cos, k));
++        const int32_t new_cos = sat_word(cos + mul_q23(sin, k));
++        const int32_t new_sin = sat_word(sin - mul_q23(new_cos, k));
+         cos = new_cos;
+         sin = new_sin;
+     }
+@@ -261,8 +308,9 @@
+     std::array<uint32_t, FV1_PROGRAM_WORDS> words{};
+     std::array<DecodedInstruction, FV1_PROGRAM_WORDS> program{};
+     std::array<int32_t, FV1_REGISTER_COUNT> regs{};
+-    std::array<int16_t, FV1_DELAY_WORDS> delay16{};
+-    std::array<int32_t, FV1_DELAY_WORDS> delay24{};
++    // Store the semantic Q1.23 word. Reference-16 writes discard its low
++    // eight bits before storage, including for negative values.
++    std::array<int32_t, FV1_DELAY_WORDS> delay{};
+     int32_t acc = 0;
+     int32_t pacc = 0;
+     int32_t lr = 0;
+@@ -272,6 +320,12 @@
+     float pot[3]{0.0f, 0.0f, 0.0f};
+     bool first_run = true;
+     bool program_loaded = false;
++    using NativeProgram = void (*)(fv1_engine&);
++    NativeProgram native_program = nullptr;
++#ifdef FV1_NATIVE_TRACE
++    uint64_t native_samples = 0;
++#endif
++    uint32_t execution_end = FV1_PROGRAM_WORDS;
+
+     bool debug_sample_active = false;
+     bool debug_sample_finished = false;
+@@ -281,24 +335,13 @@
+
+     int32_t read_delay(int32_t relative) {
+         const uint32_t idx = (delay_ptr + static_cast<uint32_t>(relative)) & DELAY_MASK;
+-        int32_t v;
+-        if (config.delay_model == FV1_DELAY_FULL_24) {
+-            v = delay24[idx];
+-        } else {
+-            v = static_cast<int32_t>(delay16[idx]) * 256;
+-        }
+-        lr = sat24(v);
++        lr = delay[idx];
+         return lr;
+     }
+
+     void write_delay(int32_t relative, int32_t value) {
+         const uint32_t idx = (delay_ptr + static_cast<uint32_t>(relative)) & DELAY_MASK;
+-        const int32_t v = sat24(value);
+-        if (config.delay_model == FV1_DELAY_FULL_24) {
+-            delay24[idx] = v;
+-        } else {
+-            delay16[idx] = static_cast<int16_t>(v >> 8);
+-        }
++        delay[idx] = config.delay_model == FV1_DELAY_FULL_24 ? value : (value & ~255);
+     }
+
+     void acc_to_pacc() { pacc = acc; }
+@@ -367,20 +410,40 @@
+         return v;
+     }
+
+-    void execute_instruction(const DecodedInstruction& d, uint32_t& pc, bool& skipped) {
++    template<bool paired>
++    [[gnu::always_inline]] inline void execute_instruction(const DecodedInstruction& d, uint32_t& pc, bool& skipped) {
+         skipped = false;
+-        switch (d.opcode) {
++        switch (d.execution_opcode) {
++            case EXEC_WRAX_ONE: acc_to_pacc(); regs[d.reg] = acc; break;
++            case EXEC_RDA_ONE: acc_to_pacc(); acc = sat_word(acc + read_delay(d.u16)); break;
++            case EXEC_RDAX_NEG_ONE: acc_to_pacc(); acc = sat_word(acc + std::min(-regs[d.reg], Q23_MAX)); break;
++            case EXEC_SOF_ONE: acc_to_pacc(); acc = sat_word(acc + d.b * 8192); break;
++            case EXEC_STORE_LOAD:
++                if (paired) {
++                    // WRAX stores first, so LDAX may read the very same register.
++                    regs[d.reg] = acc;
++                    pacc = 0;
++                    acc = regs[program[++pc].reg];
++                    break;
++                }
++                [[fallthrough]]; // Debugger steps only the WRAX.
++            case EXEC_WRAX_ZERO: acc_to_pacc(); regs[d.reg] = acc; acc = 0; break;
++            case EXEC_RDAX_ONE: acc_to_pacc(); acc = sat_word(acc + regs[d.reg]); break;
++            case EXEC_RDFX_ZERO: acc_to_pacc(); acc = regs[d.reg]; break;
++            case EXEC_WRA_ZERO: acc_to_pacc(); write_delay(static_cast<int32_t>(d.u16), acc); acc = 0; break;
++            case EXEC_AND_ZERO: acc_to_pacc(); acc = 0; break;
++            case EXEC_SOF_ZERO: acc_to_pacc(); acc = sat24(d.b * 8192); break;
+             case OP_RDA: {
+                 acc_to_pacc();
+                 const int32_t mem = read_delay(static_cast<int32_t>(d.u16));
+-                acc = sat24(static_cast<int64_t>(acc) + mul_q(mem, d.a, 9));
++                acc = sat_word(acc + mul_q(mem, d.a, 9));
+                 break;
+             }
+             case OP_RMPA: {
+                 acc_to_pacc();
+                 const int32_t relative = regs[FV1_REG_ADDR_PTR] >> 8;
+                 const int32_t mem = read_delay(relative);
+-                acc = sat24(static_cast<int64_t>(acc) + mul_q(mem, d.a, 9));
++                acc = sat_word(acc + mul_q(mem, d.a, 9));
+                 break;
+             }
+             case OP_WRA: {
+@@ -392,18 +455,18 @@
+             case OP_WRAP: {
+                 acc_to_pacc();
+                 write_delay(static_cast<int32_t>(d.u16), acc);
+-                acc = sat24(static_cast<int64_t>(mul_q(acc, d.a, 9)) + lr);
++                acc = sat_word(mul_q(acc, d.a, 9) + lr);
+                 break;
+             }
+             case OP_RDAX: {
+                 acc_to_pacc();
+-                acc = sat24(static_cast<int64_t>(acc) + mul_q(regs[d.reg], d.a, 14));
++                acc = sat_word(acc + mul_q(regs[d.reg], d.a, 14));
+                 break;
+             }
+             case OP_RDFX: {
+                 acc_to_pacc();
+                 const int32_t r = regs[d.reg];
+-                acc = sat24(static_cast<int64_t>(r) + mul_q(sat24(static_cast<int64_t>(acc) - r), d.a, 14));
++                acc = sat_word(r + mul_q(sat_word(acc - r), d.a, 14));
+                 break;
+             }
+             case OP_WRAX: {
+@@ -416,14 +479,14 @@
+                 const int32_t old_pacc = pacc;
+                 acc_to_pacc();
+                 regs[d.reg] = acc;
+-                acc = sat24(static_cast<int64_t>(mul_q(acc, d.a, 14)) + old_pacc);
++                acc = sat_word(mul_q(acc, d.a, 14) + old_pacc);
+                 break;
+             }
+             case OP_WRLX: {
+                 const int32_t old_pacc = pacc;
+                 acc_to_pacc();
+                 regs[d.reg] = acc;
+-                acc = sat24(static_cast<int64_t>(old_pacc) + mul_q(sat24(static_cast<int64_t>(old_pacc) - acc), d.a, 14));
++                acc = sat_word(old_pacc + mul_q(sat_word(old_pacc - acc), d.a, 14));
+                 break;
+             }
+             case OP_MAXX: {
+@@ -449,20 +512,20 @@
+                     y = std::log2(std::max(mag, std::numeric_limits<double>::min())) / 16.0;
+                 }
+                 const int32_t log_q = sat24(static_cast<int64_t>(std::llround(y * Q23_ONE)));
+-                acc = sat24(static_cast<int64_t>(mul_q(log_q, d.a, 14)) + (static_cast<int64_t>(d.b) * 8192));
++                acc = sat_word(mul_q(log_q, d.a, 14) + (d.b * 8192));
+                 break;
+             }
+             case OP_EXP: {
+                 acc_to_pacc();
+                 const double x = static_cast<double>(acc) / Q23_ONE;
+                 const double e = x >= 0.0 ? 1.0 : std::exp2(x * 16.0);
+-                const int32_t exp_q = sat24(static_cast<int64_t>(std::llround(std::min(e, std::nextafter(1.0, 0.0)) * Q23_ONE)));
+-                acc = sat24(static_cast<int64_t>(mul_q(exp_q, d.a, 14)) + (static_cast<int64_t>(d.b) * 8192));
++                const int32_t exp_q = sat24(static_cast<int64_t>(std::llround(std::min(e, BELOW_ONE) * Q23_ONE)));
++                acc = sat_word(mul_q(exp_q, d.a, 14) + (d.b * 8192));
+                 break;
+             }
+             case OP_SOF: {
+                 acc_to_pacc();
+-                acc = sat24(static_cast<int64_t>(mul_q(acc, d.a, 14)) + (static_cast<int64_t>(d.b) * 8192));
++                acc = sat_word(mul_q(acc, d.a, 14) + (d.b * 8192));
+                 break;
+             }
+             case OP_AND: {
+@@ -534,11 +597,11 @@
+                         address += cv.wide >> 10;
+                     }
+                     const int32_t mem = read_delay(address);
+-                    acc = sat24(static_cast<int64_t>(acc) + mul_q23(mem, coeff));
++                    acc = sat_word(acc + mul_q23(mem, coeff));
+                 } else if (d.cho_type == CHO_TYPE_SOF) {
+                     acc_to_pacc();
+                     const int32_t offset_q23 = sign_extend(d.u16, 16) * 256;
+-                    acc = sat24(static_cast<int64_t>(mul_q23(acc, coeff)) + offset_q23);
++                    acc = sat_word(mul_q23(acc, coeff) + offset_q23);
+                 } else if (d.cho_type == CHO_TYPE_RDAL) {
+                     acc_to_pacc();
+                     if (d.lfo <= 1) {
+@@ -557,6 +620,17 @@
+         ++pc;
+     }
+
++    // A catalog instruction uses exactly the interpreter's decoder and
++    // implementation, with a constant operand. Only SKP observes the result.
++    template<uint32_t word>
++    bool native_step() {
++        constexpr auto instruction = decode(word);
++        uint32_t pc = 0;
++        bool skipped;
++        execute_instruction<false>(instruction, pc, skipped);
++        return skipped;
++    }
++
+     fv1_result step_one(fv1_trace* trace) {
+         if (!debug_sample_active || debug_sample_finished) return FV1_ERROR_BAD_STATE;
+
+@@ -588,7 +662,7 @@
+         }
+
+         bool skipped = false;
+-        execute_instruction(d, debug_pc, skipped);
++        execute_instruction<false>(d, debug_pc, skipped);
+         ++instruction_counter;
+
+         if (trace) {
+@@ -607,7 +681,25 @@
+     }
+ };
+
++#ifdef FV1_INTERPRETER_ONLY
++static fv1_engine::NativeProgram select_native(const fv1_engine&) { return nullptr; }
++#else
++#include "native-programs.inc"
++#endif
++
+ extern "C" {
++
++#ifdef FV1_NATIVE_TRACE
++// Test-only. Neither the counter nor these symbols exists in released helpers.
++int fv1_test_native_program(const fv1_engine* e) {
++    for (size_t i = 0; i < std::size(native_catalog); ++i) {
++        if (native_catalog[i].run == e->native_program) return static_cast<int>(i);
++    }
++    return -1;
++}
++
++uint64_t fv1_test_native_samples(const fv1_engine* e) { return e->native_samples; }
++#endif
+
+ fv1_engine* fv1_create(const fv1_config* config) {
+     fv1_engine* e = new (std::nothrow) fv1_engine();
+@@ -642,20 +734,39 @@
+     e->sample_counter = 0;
+     e->instruction_counter = 0;
+     if (clear_delay_ram) {
+-        e->delay16.fill(0);
+-        e->delay24.fill(0);
++        e->delay.fill(0);
+     }
+ }
+
+ fv1_result fv1_load_words(fv1_engine* e, const uint32_t* words, size_t count) {
+     if (!e || !words || count != FV1_PROGRAM_WORDS) return FV1_ERROR_INVALID_ARGUMENT;
++    // Upstream leaves partial program edits on a rejected load. Invalidate the
++    // derived bound and paired operations before any mutation.
++    e->native_program = nullptr;
++    e->execution_end = FV1_PROGRAM_WORDS;
++    for (auto& d : e->program) {
++        if (d.execution_opcode == EXEC_STORE_LOAD) d.execution_opcode = EXEC_WRAX_ZERO;
++    }
+     for (size_t i = 0; i < FV1_PROGRAM_WORDS; ++i) {
+         e->words[i] = words[i];
+         e->program[i] = decode(words[i]);
+         if (e->program[i].opcode > OP_CHO) return FV1_ERROR_INVALID_PROGRAM;
+     }
++    for (size_t i = 1; i < FV1_PROGRAM_WORDS; ++i) {
++        auto& store = e->program[i - 1];
++        const auto& load = e->program[i];
++        if (store.execution_opcode == EXEC_WRAX_ZERO && load.execution_opcode == EXEC_RDFX_ZERO) {
++            store.execution_opcode = EXEC_STORE_LOAD;
++        }
++    }
++    // Only trailing unconditional SKP 0 instructions have no state effect.
++    // Keep them in program/words for analysis and instruction-level debugging.
++    while (e->execution_end && e->program[e->execution_end - 1].opcode == OP_SKP &&
++           e->program[e->execution_end - 1].skip_cond == 0 &&
++           e->program[e->execution_end - 1].skip_count == 0) --e->execution_end;
+     e->program_loaded = true;
+     fv1_reset(e, 1);
++    e->native_program = select_native(*e);
+     return FV1_OK;
+ }
+
+@@ -719,10 +830,23 @@
+     if (e->debug_sample_active) return FV1_ERROR_BAD_STATE;
+
+     e->begin_sample(in_l, in_r);
+-    while (e->debug_sample_active) {
+-        const fv1_result step_result = e->step_one(nullptr);
+-        if (step_result != FV1_OK) return step_result;
+-    }
++    // Normal audio need not publish per-instruction debugger bookkeeping.
++    // Reuse the same instruction implementation, then publish the identical
++    // completed-sample state. Debug stepping still visits every instruction.
++    if (e->native_program) {
++#ifdef FV1_NATIVE_TRACE
++        ++e->native_samples;
++#endif
++        e->native_program(*e);
++    } else {
++        uint32_t pc = 0;
++        while (pc < e->execution_end) {
++            bool skipped;
++            e->execute_instruction<true>(e->program[pc], pc, skipped);
++        }
++    }
++    e->debug_pc = FV1_PROGRAM_WORDS;
++    e->end_sample();
+     *out_l = q23_to_float(e->regs[FV1_REG_DACL]);
+     *out_r = q23_to_float(e->regs[FV1_REG_DACR]);
+     e->debug_sample_finished = false;
+@@ -786,10 +910,7 @@
+
+     uint64_t delay = FNV_OFFSET;
+     for (uint32_t i = 0; i < FV1_DELAY_WORDS; ++i) {
+-        const int32_t value = e->config.delay_model == FV1_DELAY_FULL_24
+-            ? sat24(e->delay24[i])
+-            : sat24(static_cast<int32_t>(e->delay16[i]) * 256);
+-        hash_integer_le(delay, value);
++        hash_integer_le(delay, e->delay[i]);
+     }
+
+     digest->architectural_hash = arch;
+@@ -800,11 +921,8 @@
+
+ fv1_result fv1_read_delay_word(const fv1_engine* e, uint32_t address, int32_t* value) {
+     if (!e || !value || address >= FV1_DELAY_WORDS) return FV1_ERROR_INVALID_ARGUMENT;
+-    if (e->config.delay_model == FV1_DELAY_FULL_24)
+-        *value = sat24(e->delay24[address]);
+-    else
+-        *value = sat24(static_cast<int32_t>(e->delay16[address]) * 256);
++    *value = e->delay[address];
+     return FV1_OK;
+ }
+
+ fv1_result fv1_analyze_program(const fv1_engine* e, fv1_resource_report* r) {

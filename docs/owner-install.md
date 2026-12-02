@@ -64,8 +64,10 @@ recovery backup. Leave additional space for future saves.
 
 ### 3. Prepare the downloaded UI privately
 
-Download `gr1-ui-armhf-download` from a successful Actions run, unzip the
-GitHub artifact, then extract `gr1-ui-download.tar.gz` and enter that folder.
+Download `gr1-ui-download.tar.gz` from the release you want on the
+[Releases page](https://github.com/zsoltf/gr1-ui/releases), or the
+`gr1-ui-armhf-download` artifact of a successful Actions run (unzip it first).
+Extract `gr1-ui-download.tar.gz` and enter that folder.
 Run:
 
 ```sh

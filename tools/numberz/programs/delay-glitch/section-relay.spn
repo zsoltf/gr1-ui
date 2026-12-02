@@ -1,0 +1,72 @@
+; NumberZ original: a completed section repeated as1/2/4/8 ordered subsections.
+; POT0 section62.5..498ms, POT1 subdivision, POT2 wet. Internal section clock.
+mem history 32767
+skp run,3
+clr
+or $000100
+wrax REG30,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof 0.4375,0.0625
+and $3FC000
+wrax REG3,1.0
+wrax REG4,0.0
+ldax POT1
+sof 1.0,-0.25
+skp neg,division_done
+ldax REG4
+sof 0.5,0.0
+wrax REG4,0.0
+ldax POT1
+sof 1.0,-0.5
+skp neg,division_done
+ldax REG4
+sof 0.5,0.0
+wrax REG4,0.0
+ldax POT1
+sof 1.0,-0.75
+skp neg,division_done
+ldax REG4
+sof 0.5,0.0
+wrax REG4,0.0
+division_done:
+ldax REG0
+rdax REG30,1.0
+wrax REG0,1.0
+rdax REG3,-1.0
+skp neg,section_ready
+wrax REG0,0.0
+ldax REG30
+sof -1.0,0.0
+wrax REG1,0.0
+section_ready:
+ldax REG1
+rdax REG30,1.0
+wrax REG1,1.0
+rdax REG4,-1.0
+skp neg,slice_ready
+wrax REG1,0.0
+slice_ready:
+ldax REG3
+rdax REG0,1.0
+rdax REG1,-1.0
+wrax ADDR_PTR,0.0
+rmpa 1.0
+wrax REG24,0.0
+ldax ADCL
+sof 0.5,0.0
+rdax ADCR,0.5
+wra history,0.0
+ldax POT2
+sof 1.00390625,0.0
+wrax REG25,0.0
+ldax REG24
+rdax ADCL,-1.0
+mulx REG25
+rdax ADCL,1.0
+wrax DACL,0.0
+ldax REG24
+rdax ADCR,-1.0
+mulx REG25
+rdax ADCR,1.0
+wrax DACR,0.0

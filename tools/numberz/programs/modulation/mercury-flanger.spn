@@ -1,0 +1,47 @@
+; NumberZ original. Standard moving-delay/window recurrences; no imported program code.
+; Native reference clock32768Hz. CHO interpolation/range has SDK fidelity limits.
+; Mercury: POT0 rate, POT1 sweep, POT2 feedback0...75; matched feedforward at zero feedback. HP in feedback.
+mem left 513
+mem right 513
+skp run,1
+wlds SIN0,10,64
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG20
+sof 0.0439453125,0.0048828125
+wrax SIN0_RATE,0.0
+ldax REG21
+sof 0.009765625,0.0
+wrax SIN0_RANGE,0.0
+ldax REG22
+sof 0.75,0.0
+wrax REG22,0.0
+cho rda,SIN0,REG|COMPC,left+192
+cho rda,SIN0,0,left+192+1
+wrax REG0,1.0
+rdfx REG4,0.0009765625
+wrhx REG4,-1.0
+mulx REG22
+rdax ADCL,0.25
+wra left,0.0
+ldax REG0
+rdax ADCL,0.25
+wrax DACL,0.0
+cho rda,SIN0,REG|COMPC|COS,right+192
+cho rda,SIN0,COS,right+192+1
+wrax REG0,1.0
+rdfx REG5,0.0009765625
+wrhx REG5,-1.0
+mulx REG22
+rdax ADCR,0.25
+wra right,0.0
+ldax REG0
+rdax ADCR,0.25
+wrax DACR,0.0

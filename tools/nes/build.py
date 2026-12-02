@@ -12,6 +12,22 @@ import urllib.request
 REVISION = 'ac0d00a7fc01166f84c7bac01d1084ebfd2b865e'
 SHA256 = '364affeeea3d91ab8de4ef2a333cb0ca4d7d8e8992e94366a270b32e309485ca'
 ROOT = Path(__file__).resolve().parents[2]
+PPU_ORIGINAL_SHA256 = '4d761729bc871c7ad8d86f32f49db876d7cc58c0c5f91e500586c1cfa2cc6d15'
+PPU_PATCHED_SHA256 = 'c8f8de8eedb0c1f21b9e9648c707819bd0ba71e15cc4989606a713eb11d92db0'
+
+
+def apply_core_patch(source):
+    ppu = source / 'src/ppu.c'
+    digest = hashlib.sha256(ppu.read_bytes()).hexdigest()
+    if digest == PPU_PATCHED_SHA256:
+        return
+    if digest != PPU_ORIGINAL_SHA256:
+        raise ValueError('Cached FCEUmm PPU differs from the pinned source/patch')
+    subprocess.run(['patch', '--batch', '--forward', '-p1', '-i',
+                    str(ROOT / 'tools/nes/ppu-palette-cache.patch')],
+                   cwd=source, check=True)
+    if hashlib.sha256(ppu.read_bytes()).hexdigest() != PPU_PATCHED_SHA256:
+        raise ValueError('FCEUmm palette-cache patch result differs')
 
 
 def main():
@@ -42,6 +58,7 @@ def main():
                 if not (member.isfile() or member.isdir()):
                     raise ValueError('Unexpected core source entry')
             tar.extractall(cache)
+    apply_core_patch(source)
     system = platform.system()
     make = ['make', '-j4', '-f', 'Makefile.libretro', f'GIT_VERSION={REVISION[:7]}']
     cc = str(ROOT / 'tools/device/linker.sh') if args.cross else 'cc'
@@ -66,6 +83,8 @@ def main():
     (output / 'nes').mkdir(exist_ok=True)
     shutil.copyfile(archive, output / 'nes/fceumm-source.tar.gz')
     shutil.copyfile(ROOT / 'tools/nes/bridge.c', output / 'nes/bridge.c')
+    shutil.copyfile(ROOT / 'tools/nes/ppu-palette-cache.patch',
+                    output / 'nes/ppu-palette-cache.patch')
     shutil.copyfile(source / 'COPYING', output / 'nes/COPYING')
     print(f'FCEUmm {REVISION[:7]}: isolated worker and core built in {output}')
 

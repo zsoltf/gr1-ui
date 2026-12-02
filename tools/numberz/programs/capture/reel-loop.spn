@@ -1,0 +1,104 @@
+; NumberZ original: a recent-window forward looper at32768Hz.
+; POT0 loop length62.5..937.5ms, integer64-sample steps; latched during Hold.
+; POT1 wet mix. POT2 Live<=.25 / Hold>=.75; middle retains native latch.
+; Hold copies the integer-length loop exactly; output-only32-sample seam fade.
+; Mono capture, separate stereo dry paths. MEM includes interpolation guard.
+mem capture 30721
+skp run,8
+clr
+or $000100
+wrax REG30,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof 0.875,0.0634765625
+and $7FC000
+wrax REG0,0.0
+ldax POT2
+sof 1.0,-0.748046875
+skp neg,not_high
+sof 0.0,0.5
+wrax REG1,0.0
+not_high:
+ldax POT2
+sof 1.0,-0.2509765625
+skp gez,mode_ready
+clr
+wrax REG1,0.0
+mode_ready:
+ldax REG1
+skp zro,2
+clr
+skp zro,length_ready
+ldax POT0
+sof 1.00390625,0.0
+sof 0.875,0.0634765625
+and $7FC000
+wrax REG0,0.0
+length_ready:
+ldax REG1
+rdax REG9,-1.0
+skp zro,2
+clr
+wrax REG8,0.0
+ldax REG1
+wrax REG9,0.0
+ldax REG0
+wrax ADDR_PTR,0.0
+rmpa 1.0
+wrax REG4,0.0
+ldax REG1
+skp zro,write_live
+ldax REG4
+wra capture,0.0
+clr
+skp zro,write_done
+write_live:
+rdax ADCL,0.5
+rdax ADCR,0.5
+wra capture,0.0
+write_done:
+ldax REG8
+rdax REG30,1.0
+wrax REG8,1.0
+rdax REG0,-1.0
+skp neg,phase_ready
+wrax REG8,0.0
+phase_ready:
+ldax REG1
+skp zro,fade_ready
+ldax REG0
+sof 0.5,0.0
+wrax REG11,0.0
+ldax REG8
+rdax REG11,-1.0
+absa
+sof -1.0,0.0
+rdax REG11,1.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+wrax REG12,0.0
+ldax REG4
+mulx REG12
+wrax REG4,0.0
+fade_ready:
+ldax POT1
+sof 1.00390625,0.0
+wrax REG3,0.0
+ldax REG4
+rdax ADCL,-1.0
+mulx REG3
+rdax ADCL,1.0
+wrax DACL,0.0
+ldax REG4
+rdax ADCR,-1.0
+mulx REG3
+rdax ADCR,1.0
+wrax DACR,0.0

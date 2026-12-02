@@ -80,7 +80,13 @@ pub(super) fn draw_direction(p: &mut Painter, pickup: Pickup, r: Rect) {
 
 impl App {
     pub(super) fn fader_pickups(&self) -> Option<[Option<Pickup>; 4]> {
-        if self.assignment_input().held() {
+        if self
+            .touch
+            .fader_at
+            .is_none_or(|at| at.elapsed() >= super::status::TOUCH_HOLD)
+            || self.assignment_input().held()
+            || (self.tab != 0 && self.rack_ui.input.bindings[..4].iter().any(Option::is_some))
+        {
             return None;
         }
         let pickups = MACRO_FADERS.map(|id| self.assignment_input().pickup_for(id as usize));
@@ -174,9 +180,15 @@ mod tests {
             .assignment_input()
             .button(crate::panel::PERF, true, false);
         p.app.poll_assignment();
+        assert!(
+            p.app.fader_pickups().is_none(),
+            "return alone never displays pickup graphics"
+        );
+        p.app.assignment_input().pot(2, 2, 807); // actual fader movement, still displaced
+        p.app.poll_assignment();
         let pickups = p.app.fader_pickups().unwrap();
         for (m, expected) in [
-            Direction::Up,
+            Direction::Down,
             Direction::Down,
             Direction::Up,
             Direction::Down,
@@ -186,6 +198,19 @@ mod tests {
         {
             assert_eq!(direction(pickups[m].unwrap()), expected);
         }
+        let moved = p.app.touch.fader_at.unwrap();
+        p.app.touch.fader_at = Some(moved - super::super::status::TOUCH_HOLD);
+        assert!(
+            p.app.fader_pickups().is_none(),
+            "graphics expire although native pickup remains pending"
+        );
+        assert!(p.app.assignment_input().pickup_for(2).is_some());
+        p.app.assignment_input().pot(2, 2, 808);
+        p.app.poll_assignment();
+        assert!(
+            p.app.fader_pickups().is_some(),
+            "fresh movement shows guidance again"
+        );
         p.app.render(&mut p.painter);
         if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
             p.painter
@@ -193,13 +218,22 @@ mod tests {
                 .unwrap();
         }
         for id in [2, 1, 0, 3] {
+            let goal = p
+                .app
+                .assignment_input()
+                .pickup_for(id as usize)
+                .unwrap()
+                .goal;
             assert_eq!(
-                p.app.assignment_input().pot(id, id, 506),
+                p.app.assignment_input().pot(id, id, goal),
                 None,
                 "matching never writes a native value"
             );
             assert!(p.app.assignment_input().pickup_for(id as usize).is_none());
-            assert_eq!(p.app.assignment_input().pot(id, id, 505), Some(505));
+            assert_eq!(
+                p.app.assignment_input().pot(id, id, goal - 1),
+                Some(goal - 1)
+            );
         }
         assert!(p.app.fader_pickups().is_none());
     }

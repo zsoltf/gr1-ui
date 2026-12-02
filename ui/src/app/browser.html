@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GR-1 silent UI preview</title>
+<style>
+  :root { color-scheme:dark; font:15px system-ui,sans-serif; background:#101419; color:#e4ecf1 }
+  body { max-width:1000px; margin:24px auto; padding:0 20px }
+  h1 { font-size:21px; margin-bottom:6px } p { color:#aabac6 }
+  #screen { display:block; width:100%; max-width:960px; height:auto; border:1px solid #344653; touch-action:none; user-select:none }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 }
+  button { font:inherit; background:#22313e; color:inherit; border:1px solid #4b6171; border-radius:5px; padding:9px 14px; cursor:pointer }
+  button:focus-visible { outline:2px solid #76c5fc } #status { min-height:24px; color:#8ac9ee }
+</style>
+<h1>GR-1 UI preview</h1>
+<p>Actual instrument UI renderer · silent demo · no desktop capture</p>
+<img id="screen" width="800" height="480" alt="Live GR-1 interface" draggable="false">
+<div class="controls" aria-label="Instrument controls">
+  <button data-key="F1">Patch menu</button><button data-key="F2">Sample</button>
+  <button data-key="F3">System</button><button data-key="F4">Sound</button>
+  <button data-turn="-1">Encoder −</button><button data-turn="1">Encoder +</button>
+  <button data-key="Return">Select</button><button data-key="Escape">Escape</button>
+  <button data-key="p">Patch</button><button data-source-key="z">DEST 1</button><button data-source-key="x">DEST 2</button>
+  <button data-key="Shift+Return">Shift + Select</button>
+  <button data-key="F5">Play</button><button data-key="F6">Stop</button>
+</div>
+<div class="controls" aria-label="Physical menu controls">
+<button data-key="g">Perf macro faders</button>
+<label>Position (menu) <input data-menu-slider type="range" min="0" max="255" value="128"></label>
+<label>A <input data-pot="2" type="range" min="6" max="1023" value="506"></label>
+<label>D <input data-pot="1" type="range" min="6" max="1023" value="506"></label>
+<label>S <input data-pot="0" type="range" min="6" max="1023" value="506"></label>
+<label>R <input data-pot="3" type="range" min="6" max="1023" value="506"></label>
+<label>Sides <input data-pot="5" type="range" min="6" max="1023" value="506"></label>
+<label>Tilt <input data-pot="6" type="range" min="6" max="1023" value="506"></label>
+<label>Curve <input data-pot="4" type="range" min="6" max="1023" value="506"></label>
+</div>
+<div class="controls" aria-label="MIDI input simulation">
+  <label>Channel <input id="midi-channel" type="number" min="1" max="16" value="3" style="width:50px"></label>
+  <label>CC <input id="midi-cc" type="number" min="0" max="127" value="20" style="width:60px"></label>
+  <label>Value <input id="midi-value" type="range" min="0" max="127" value="64"></label>
+  <button id="send-midi">Send CC</button>
+</div>
+<div id="status" role="status"></div>
+<p>Patch menu opens the page bar. Turn to preview a page; Select enters its controls.
+Escape returns to the bar. Move Position to adjust the highlighted number immediately.</p>
+<details><summary>More controls</summary><p>
+Resonate uses A/D/S/R and Sides/Tilt/Curve with immediate takeover.
+On Main, Select enters the three module switches; turn to choose, Select toggles, Escape leaves.
+Up/Down or wheel turns the encoder. Enter selects. Click the screen for pointer controls.
+In Resonator, T/R/M then 1–4 selects a routing source. While patching, 1–6 edits depths;
+Z/X holds DEST 1/2. Shift+Select opens MIDI Learn and macro assignment.
+</p></details>
+<div class="controls"><label>Gallery <select id="gallery">
+<option value="rack">01 Modules</option><option value="rack-focus">02 Output focused</option><option value="rack-armed">02 Output armed</option><option value="rack-turn">02 Destination turn</option><option value="rings">03 Resonate</option><option value="tides">04 Drift</option><option value="marbles">05 Scatter</option><option value="macros">06 Macros</option><option value="mapping">07 Mapping</option><option value="detail">08 Macro detail</option><option value="faders">09 Performance faders</option><option value="play">10 Play</option><option value="timing">11 Timing</option><option value="shape">12 Shape</option><option value="fx">13 FX</option><option value="voices">14 Voices</option><option value="keys">15 Keys</option><option value="matrix">16 Matrix</option><option value="lfo1">17 LFO 1</option><option value="lfo2">LFO 2</option><option value="main">18 Main</option><option value="main-one">Main / 1 part</option><option value="main-two">Main / 2 parts</option><option value="main-three">Main / 3 parts</option><option value="main-four">Main / 4 parts</option><option value="main-spray">Main / Spray</option><option value="main-size">Main / Size</option><option value="main-record">Main / Recording demo</option><option value="main-empty">Main / Empty demo</option><option value="main-perf">Main / Perf faders</option><option value="touch">19 Main readout</option><option value="record">20 Record</option><option value="sample">21 Sample</option><option value="capture">Capture</option><option value="performances">22 Performances</option><option value="presets">23 Presets</option><option value="parts">24 Parts</option><option value="files">25 Files</option><option value="system">26 System</option><option value="load">27 Load browser</option><option value="save">28 Save sheet</option><option value="name">29 Name editor</option><option value="confirm">30 Confirm</option></select></label>
+<label>Brightness <select id="brightness"><option value="100">100%</option><option value="50">50%</option></select></label><button id="show-gallery">Show</button></div>
+<script>
+const screen = document.querySelector('#screen'), status = document.querySelector('#status');
+let queue = Promise.resolve(), frameURL, pressed = false, moving = false;
+async function refresh() {
+  const response = await fetch('/frame.png');
+  if (!response.ok) throw Error(await response.text());
+  const next = URL.createObjectURL(await response.blob());
+  await new Promise((resolve,reject) => { screen.onload=resolve; screen.onerror=reject; screen.src=next; });
+  if (frameURL) URL.revokeObjectURL(frameURL);
+  frameURL=next;
+  const state = await (await fetch('/state')).json();
+  status.textContent = state.context;
+}
+function enqueue(task) {
+  queue=queue.then(task).catch(error => { status.textContent='Preview error: '+error.message; });
+  return queue;
+}
+function command(value) {
+  return enqueue(async () => {
+    const response=await fetch('/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
+    if (!response.ok) throw Error(await response.text());
+    await refresh();
+  });
+}
+document.querySelectorAll('[data-pot]').forEach(input=>input.oninput=()=>command({type:'pot',physical:Number(input.dataset.pot),raw:Number(input.value)}));
+document.querySelector('[data-menu-slider]').oninput=event=>command({type:'menu-slider',value:Number(event.target.value)});
+document.querySelector('#show-gallery').onclick=()=>command({type:'gallery',screen:document.querySelector('#gallery').value,brightness:Number(document.querySelector('#brightness').value)});
+document.querySelectorAll('[data-key]').forEach(b => b.onclick=()=>command({type:'key',key:b.dataset.key}));
+document.querySelectorAll('[data-source-key]').forEach(b=>{b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);command({type:'key',key:b.dataset.sourceKey});};b.onpointerup=()=>command({type:'key',key:b.dataset.sourceKey,down:false});b.onpointercancel=()=>command({type:'key',key:b.dataset.sourceKey,down:false});});
+document.querySelectorAll('[data-turn]').forEach(b => b.onclick=()=>command({type:'turn',delta:Number(b.dataset.turn)}));
+const keys={ArrowUp:'Up',ArrowDown:'Down',ArrowLeft:'Left',ArrowRight:'Right',Enter:'Return',Escape:'Escape'};
+document.querySelector('#send-midi').onclick=()=>command({type:'midi',channel:Number(document.querySelector('#midi-channel').value),cc:Number(document.querySelector('#midi-cc').value),value:Number(document.querySelector('#midi-value').value)});
+document.addEventListener('keydown',event=>{
+  if (event.target.matches('input,select')) return;
+  const key=event.key==='Enter' && event.shiftKey ? 'Shift+Return' : keys[event.key] || (/^F[1-6]$/.test(event.key)?event.key:null);
+  if (key) { event.preventDefault(); command({type:'key',key,repeat:event.repeat,shift:event.shiftKey}); }
+  else if (/^[pgzxtrm1-9]$/i.test(event.key) || event.key==='Alt' || event.key==='Shift') {
+    event.preventDefault();command({type:'key',key:event.key==='Alt'?'Left Alt':event.key==='Shift'?'Left Shift':event.key,repeat:event.repeat,shift:event.shiftKey});
+  } else if (event.key.length===1 && !event.metaKey && !event.ctrlKey) {
+    event.preventDefault();command({type:'text',text:event.key});
+  } else if (event.key==='Backspace' || event.key==='Delete') {
+    event.preventDefault();command({type:'key',key:event.key});
+  }
+});
+document.addEventListener('keyup',event=>{
+  if (/^[pgzxtrm1-9]$/i.test(event.key) || event.key==='Alt' || event.key==='Shift')
+    command({type:'key',key:event.key==='Alt'?'Left Alt':event.key==='Shift'?'Left Shift':event.key,down:false});
+});
+function point(event) {
+  const bounds=screen.getBoundingClientRect();
+  return {x:Math.max(0,Math.min(799,Math.floor((event.clientX-bounds.left)*800/bounds.width))),
+          y:Math.max(0,Math.min(479,Math.floor((event.clientY-bounds.top)*480/bounds.height)))};
+}
+screen.onpointerdown=event=>{
+  if (event.button!==0) return;
+  pressed=true; screen.setPointerCapture(event.pointerId);
+  command({type:'pointer',phase:'down',...point(event)});
+};
+screen.onpointermove=event=>{
+  if (!pressed || moving) return;
+  moving=true;
+  command({type:'pointer',phase:'move',...point(event)}).finally(()=>moving=false);
+};
+function release(event) {
+  if (!pressed) return;
+  pressed=false;
+  command({type:'pointer',phase:'move',...point(event)});
+  command({type:'pointer',phase:'up',...point(event)});
+}
+screen.onpointerup=release; screen.onpointercancel=release;
+screen.onwheel=event=>{event.preventDefault();command({type:'turn',delta:event.deltaY<0?-1:1});};
+screen.oncontextmenu=event=>event.preventDefault();
+async function poll() {
+  if (!document.hidden && !pressed) await enqueue(refresh);
+  setTimeout(poll,200);
+}
+poll();
+</script>
+</html>

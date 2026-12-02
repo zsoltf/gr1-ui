@@ -1,8 +1,9 @@
-name: Build GR-1 UI download
+name: Build GR-1 Phoenix download
 on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 permissions:
   contents: read
@@ -47,21 +48,94 @@ jobs:
         run: |
           python3 tools/build-website.py --bundle "$GITHUB_WORKSPACE/gr1-ui-download.tar.gz" \
             --output "$GITHUB_WORKSPACE/gr1-website"
+          tar -C "$GITHUB_WORKSPACE" -czf "$GITHUB_WORKSPACE/gr1-website.tar.gz" gr1-website
       - name: Upload owner website without vendor firmware
         uses: actions/upload-artifact@v4
         with:
           name: gr1-website
-          path: gr1-website/
+          path: gr1-website.tar.gz
           if-no-files-found: error
           retention-days: 14
-      - name: Upload GitHub Pages website
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v4
+  # A version tag keeps its download and website as release assets, so the
+  # site can offer every release after later ones replace it.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          path: gr1-website/
-  deploy:
+          path: assets
+          merge-multiple: true
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/gr1-ui-download.tar.gz assets/gr1-website.tar.gz --clobber
+          else
+            gh release create "$TAG" assets/gr1-ui-download.tar.gz assets/gr1-website.tar.gz \
+              --verify-tag --title "GR-1 Phoenix ${TAG#v}" --notes "See RELEASE-NOTES.md."
+          fi
+      - name: Redeploy the website with this release listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run build.yml --ref main
+  # While Phoenix is a preview, the site root keeps the newest release (0.1.1)
+  # with a banner, and main is served under phoenix/. Drop --preview to promote it.
+  pages:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Locate source tree
+        id: source
+        run: |
+          if test -f public/tools/device/build.sh; then
+            echo 'directory=public' >> "$GITHUB_OUTPUT"
+          else
+            echo 'directory=.' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: gr1-website
+      - name: Collect earlier releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tar -xzf gr1-website.tar.gz
+          # A release is dated by its tagged commit, not by when its GitHub
+          # release was created (0.1.1 got its release a month after shipping).
+          gh release list --exclude-drafts --limit 100 --json tagName,name,publishedAt \
+            | jq -c '.[]' | while read -r release; do
+              tag=$(jq -r .tagName <<<"$release")
+              date=$(gh api "repos/$GH_REPO/commits/$tag" --jq .commit.committer.date)
+              jq -c --arg date "$date" '.publishedAt = $date' <<<"$release"
+            done | jq -s . > releases.json
+          for tag in $(jq -r '.[].tagName' releases.json); do
+            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx gr1-website.tar.gz; then
+              gh release download "$tag" --pattern gr1-website.tar.gz --dir "releases/$tag"
+            fi
+          done
+      - name: Assemble website
+        run: |
+          python3 ${{ steps.source.outputs.directory }}/tools/assemble-pages.py \
+            --site gr1-website --releases releases.json --downloads releases --output pages \
+            --preview phoenix
+      - name: Upload GitHub Pages website
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: pages/
+  deploy:
+    needs: pages
     runs-on: ubuntu-24.04
     permissions:
       pages: write

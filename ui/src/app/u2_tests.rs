@@ -511,9 +511,9 @@ fn the_name_editor_cancels_deletes_jumps_groups_and_applies() {
     j.go(&[SAVE]);
     j.turn(-1);
     j.go(&[PRESS]);
-    // Shift+Escape deletes the character before the cursor.
-    j.shift_escape();
-    j.shift_escape();
+    // The physical Delete strip item remains available; Shift+Escape exits all.
+    j.strip_to("Delete");
+    j.go(&[PRESS, PRESS]);
     match j.top() {
         Some(Layer::Name(n)) => assert_eq!(n.chars.iter().collect::<String>(), "Frozen ree"),
         _ => panic!(),

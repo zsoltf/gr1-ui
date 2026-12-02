@@ -9,8 +9,12 @@ fn wait(app: &mut App, predicate: impl Fn(&nes::View) -> bool) {
         }
         assert!(
             Instant::now() < until,
-            "NES deadline: {:?}",
-            app.nes_ui.view.error
+            "NES deadline: {:?} frames={} paused={} running={} context={}",
+            app.nes_ui.view.error,
+            app.nes_ui.view.frames,
+            app.nes_ui.view.paused,
+            app.nes_ui.view.running,
+            app.nes_context()
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -36,8 +40,13 @@ fn panel_game_journey_captures_a_real_wav_and_returns_with_patch_bases_intact() 
             .png(&PathBuf::from(dir).join("nes-recording.png"))
             .unwrap();
     }
+    p.events(&[(7, 0)]);
+    for _ in 0..40 {
+        p.events(&[(5, 1), (5, 255)]);
+        p.app.nes_frame();
+    }
     p.app.assignment_input().button(15, true, false);
-    p.app.nes_frame(); // Load ends capture, library
+    p.app.nes_frame(); // Load ends capture despite queued musical motion, library
     wait(&mut p.app, |v| v.saved.is_some());
     assert!(!p.app.nes_ui.playing);
     assert!(!p.app.nes_ui.view.recording);
@@ -239,7 +248,7 @@ fn failed_capture_is_retained_across_exit_and_can_retry_in_the_library() {
     assert!(p.app.nes_ui.view.error.is_some());
     let revision = p.app.nes_ui.view.revision;
     p.app.nes_exit();
-    wait(&mut p.app, |v| v.revision > revision);
+    wait(&mut p.app, |v| v.revision > revision && !v.saving);
     // This test alone created the blocking file and repairs its own fixture.
     std::fs::remove_file(&root).unwrap();
     std::fs::create_dir(&root).unwrap();
@@ -299,4 +308,253 @@ fn hidden_entry_requires_both_buttons_for_the_whole_hold_and_replays_short_escap
     p.app.nes_exit();
     p.app.assignment_input().button(23, false, true);
     assert_eq!(p.app.assignment_input().take_tap(), None);
+}
+
+#[test]
+fn sound_tool_panel_controls_cancel_pause_and_session_return() {
+    let mut p = Panel::new();
+    p.app.nes_enter().unwrap();
+    p.events(&[(7, 0)]);
+    wait(&mut p.app, |v| v.frames > 20);
+    assert!(p.app.nes_ui.tool);
+    let initial = p.app.nes_ui.sound;
+    let button = |p: &mut Panel, id| {
+        p.app.assignment_input().button(id, true, false);
+        p.app.nes_frame();
+        p.app.assignment_input().button(id, false, false);
+    };
+    let shot = |p: &mut Panel, name: &str| {
+        p.app.render(&mut p.painter);
+        if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
+            p.painter
+                .png(&PathBuf::from(dir).join(format!("sound-{name}.png")))
+                .unwrap();
+        }
+    };
+    shot(&mut p, "default");
+    // Actual App dispatcher: the encoder changes focus, then grabs/edits/cancels.
+    p.events(&[(7, 0), (5, 12)]);
+    assert_eq!(p.app.nes_ui.sound.note[0], 69);
+    shot(&mut p, "pitch-edit");
+    p.events(&[(14, 0)]);
+    assert_eq!(p.app.nes_ui.sound, initial);
+    assert!(p.app.nes_active());
+    p.events(&[(7, 0), (5, 3)]);
+    let other = crate::panel::RESONATE_FADERS[1];
+    p.app
+        .assignment_input()
+        .pot(other, other, crate::panel::native_fader_raw(0.8));
+    p.app.nes_frame();
+    p.events(&[(14, 0)]);
+    assert_eq!(p.app.nes_ui.sound.note[0], initial.note[0]);
+    assert_eq!(
+        p.app.nes_ui.sound.level[1], 12,
+        "cancel restores only the grabbed field"
+    );
+    // Physical input-gate substitute, no native engine loaded here.
+    for ch in 0..4 {
+        button(&mut p, ch as i32);
+        assert_eq!(p.app.nes_ui.sound_channel, ch);
+        let count = if ch == 2 {
+            0
+        } else if ch == 3 {
+            2
+        } else {
+            4
+        };
+        for wave in 0..count {
+            button(&mut p, 4 + wave as i32);
+            assert_eq!(p.app.nes_ui.sound.wave[ch], wave as u8);
+        }
+        let id = crate::panel::RESONATE_FADERS[ch];
+        let raw = crate::panel::native_fader_raw(0.8);
+        p.app.assignment_input().pot(id, id, raw);
+        p.app.nes_frame();
+        assert_eq!(p.app.nes_ui.sound.level[ch], if ch == 2 { 1 } else { 12 });
+        for (f, raw) in [
+            (4, crate::panel::native_fader_raw(0.5)),
+            (5, crate::panel::native_fader_raw(0.75)),
+        ] {
+            let id = crate::panel::RESONATE_FADERS[f];
+            p.app.assignment_input().pot(id, id, raw - 1);
+            p.app.assignment_input().pot(id, id, raw);
+            p.app.nes_frame();
+        }
+        if ch < 3 {
+            assert_eq!(p.app.nes_ui.sound.fine[ch], 25);
+        }
+        shot(&mut p, &format!("channel-{ch}"));
+    }
+    // A burst of musical edits must not fill the queue used by Play/Save/Load.
+    button(&mut p, 0);
+    p.events(&[(7, 0)]);
+    for _ in 0..40 {
+        p.events(&[(5, 1), (5, 255)]);
+        p.app.nes_frame();
+    }
+    p.events(&[(7, 0)]);
+    button(&mut p, 14);
+    wait(&mut p.app, |v| v.paused);
+    let frames = p.app.nes_ui.view.frames;
+    button(&mut p, 0);
+    p.events(&[(7, 0), (5, 2), (7, 0)]);
+    p.app.nes_frame();
+    assert!(p.app.nes_ui.view.paused);
+    assert_eq!(p.app.nes_ui.view.frames, frames);
+    shot(&mut p, "paused-edit-kept");
+    let kept = p.app.nes_ui.sound;
+    button(&mut p, 15);
+    assert!(!p.app.nes_ui.playing);
+    p.events(&[(7, 0)]);
+    wait(&mut p.app, |v| v.running && !v.paused && v.frames > 3);
+    assert_eq!(p.app.nes_ui.sound, kept);
+    p.events(&[(14, 0)]);
+    assert!(!p.app.nes_active());
+    p.app.nes_enter().unwrap();
+    p.events(&[(7, 0)]);
+    assert_eq!(p.app.nes_ui.sound, kept);
+    p.app.nes_exit();
+}
+
+#[test]
+fn sound_tool_mapped_controller_and_raw_joystick_have_one_input_owner() {
+    let sdl = sdl2::init().unwrap();
+    let controllers = sdl.game_controller().unwrap();
+    let joysticks = sdl.joystick().unwrap();
+    // Real SDL handle ownership, with a virtual pad instead of physical USB.
+    let index = unsafe {
+        sdl2::sys::SDL_JoystickAttachVirtual(
+            sdl2::sys::SDL_JoystickType::SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+            6,
+            15,
+            1,
+        )
+    };
+    assert!(index >= 0, "{}", sdl2::get_error());
+    let mut p = Panel::new();
+    p.app.nes_ui.controllers = Some(controllers);
+    p.app.nes_ui.joysticks = Some(joysticks);
+    p.app.nes_add_pad(index as u32);
+    let (&which, _) = p
+        .app
+        .nes_ui
+        .pads
+        .iter()
+        .find(|(_, p)| p._controller.is_some())
+        .expect("mapped SDL virtual pad");
+    p.app.nes_enter().unwrap();
+    p.events(&[(7, 0)]);
+    let paired = |p: &mut Panel, button, raw| {
+        p.app.nes_event(&Event::ControllerButtonDown {
+            timestamp: 0,
+            which,
+            button,
+        });
+        p.app.nes_event(&Event::JoyButtonDown {
+            timestamp: 0,
+            which,
+            button_idx: raw,
+        });
+        p.app.nes_event(&Event::ControllerButtonUp {
+            timestamp: 0,
+            which,
+            button,
+        });
+        p.app.nes_event(&Event::JoyButtonUp {
+            timestamp: 0,
+            which,
+            button_idx: raw,
+        });
+    };
+    paired(&mut p, Button::A, 0);
+    assert!(p.app.nes_ui.sound_grab.is_some(), "one press grabs once");
+    let note = p.app.nes_ui.sound.note[0];
+    paired(&mut p, Button::DPadUp, 11);
+    p.app.nes_event(&Event::JoyHatMotion {
+        timestamp: 0,
+        which,
+        hat_idx: 0,
+        state: HatState::Up,
+    });
+    assert_eq!(
+        p.app.nes_ui.sound.note[0],
+        note + 1,
+        "paired raw direction is ignored"
+    );
+    paired(&mut p, Button::B, 1);
+    assert!(p.app.nes_active(), "B cancels, not cancel then exit");
+    assert!(p.app.nes_ui.sound_grab.is_none());
+    assert_eq!(p.app.nes_ui.sound.note[0], note);
+    p.app.nes_ui.pads.insert(
+        9001,
+        Pad {
+            _controller: None,
+            _joystick: None,
+            buttons: 0,
+            x: 0,
+            y: 0,
+            hat: 0,
+        },
+    );
+    p.app.nes_event(&Event::JoyButtonDown {
+        timestamp: 0,
+        which: 9001,
+        button_idx: 0,
+    });
+    assert!(p.app.nes_ui.sound_grab.is_some());
+    p.app.nes_event(&Event::JoyHatMotion {
+        timestamp: 0,
+        which: 9001,
+        hat_idx: 0,
+        state: HatState::Up,
+    });
+    assert_eq!(p.app.nes_ui.sound.note[0], note + 1);
+    p.app.nes_event(&Event::JoyButtonDown {
+        timestamp: 0,
+        which: 9001,
+        button_idx: 1,
+    });
+    assert!(p.app.nes_active());
+    assert_eq!(p.app.nes_ui.sound.note[0], note);
+    p.app.nes_exit();
+    p.app.nes_ui.pads.clear();
+    assert_eq!(unsafe { sdl2::sys::SDL_JoystickDetachVirtual(index) }, 0);
+}
+
+#[test]
+fn sound_tool_pitch_endpoints_are_legal_and_readable() {
+    let mut p = Panel::new();
+    p.app.nes_enter().unwrap();
+    p.events(&[(7, 0)]);
+    wait(&mut p.app, |v| v.frames > 20);
+    p.events(&[(7, 0), (5, 232), (7, 0), (5, 1), (7, 0), (5, 206), (7, 0)]);
+    assert_eq!(p.app.nes_ui.sound.note[0], 33);
+    assert_eq!(p.app.nes_ui.sound.fine[0], -12);
+    for high in [false, true] {
+        if high {
+            p.events(&[
+                (5, 255),
+                (7, 0),
+                (5, 63),
+                (7, 0),
+                (5, 1),
+                (7, 0),
+                (5, 62),
+                (7, 0),
+            ]);
+            assert_eq!(p.app.nes_ui.sound.note[0], 96);
+            assert_eq!(p.app.nes_ui.sound.fine[0], 50);
+        }
+        p.app.render(&mut p.painter);
+        if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
+            p.painter
+                .png(&PathBuf::from(dir).join(if high {
+                    "sound-pitch-high.png"
+                } else {
+                    "sound-pitch-low.png"
+                }))
+                .unwrap();
+        }
+    }
+    p.app.nes_exit();
 }

@@ -43,14 +43,19 @@ def main():
     p.add_argument('--root',type=Path,default=Path('device-build'))
     p.add_argument('--sysroot',type=Path,help='Read-only copy of the connected device libraries')
     p.add_argument('--nes-only', action='store_true', help='Resolve only the isolated emulator process and core')
+    p.add_argument('--probe',type=Path,help='Resolve one public ARM probe and its dependencies without engine/SDL requirements')
     a=p.parse_args()
+    if a.probe and a.nes_only:p.error('--probe and --nes-only are separate checks')
     sysroot=a.sysroot or a.root/'sysroot'
     roots=[a.root/'package/lib',sysroot/'lib/arm-linux-gnueabihf',sysroot/'usr/lib/arm-linux-gnueabihf',sysroot/'opt/vc/lib',sysroot/'lib']
     queue=deque([a.root/'package/gr1-nes-worker',a.root/'package/lib/fceumm_libretro.so'] if a.nes_only else [a.root/'package/gr1-ui',a.root/'package/lib/libgr.so.1.0.1'])
+    if a.probe:queue=deque([a.probe])
     seen={};errors=[]
+    if not (a.nes_only or a.probe):
+        queue.append(a.root/'package/lib/libgr1-resonator.so')
     # SDL's RPi display and evdev discovery load these at runtime, so they do
     # not appear in its DT_NEEDED table. Include their complete dependency trees.
-    for name in (() if a.nes_only else ('libbrcmEGL.so', 'libbrcmGLESv2.so', 'libudev.so.1')):
+    for name in (() if a.nes_only or a.probe else ('libbrcmEGL.so', 'libbrcmGLESv2.so', 'libudev.so.1')):
         found=next((r/name for r in roots if (r/name).is_file()),None)
         if found is None:errors.append('Missing SDL runtime library '+name)
         else:queue.append(found)
@@ -68,21 +73,21 @@ def main():
     for m in seen.values():
         for symbol in m['imports']:
             if symbol not in exports:errors.append(f'{Path(m["path"]).name}: unresolved {symbol[0]}@{symbol[1]}')
-    source='\n'.join(Path(p).read_text() for p in ['ui/src/device/native.rs','ui/src/device/panel.rs','ui/src/device/nes_audio.rs'])
+    source='\n'.join(Path(p).read_text() for p in ['ui/src/device/native.rs','ui/src/device/panel.rs','ui/src/device/nes_audio.rs','ui/src/device/grains.rs','ui/src/device/gui_pipe.rs'])
     names=set(re.findall(r'^\s+(\w+)\([^\n;]*;',source,re.M))
     api=source.split('api! {',1)[1].split('\n}',1)[0]
     names=set(re.findall(r'\b(\w+)\(',re.sub(r'//[^\n]*','',api)))
     names.update(re.findall(r'b"(\w+)\\0"',source))
-    if a.nes_only:
+    if a.nes_only or a.probe:
         names=set()
-        if any(Path(m['path']).name=='libgr.so.1.0.1' for m in seen.values()):errors.append('Emulator must not load the synth')
+        if any(Path(m['path']).name=='libgr.so.1.0.1' for m in seen.values()):errors.append('Public probe/emulator must not load the synth')
     else:
         engine=next(m for m in seen.values() if Path(m['path']).name=='libgr.so.1.0.1')
         for name in names:
             if (name,None) not in engine['exports']:errors.append('Missing engine binding '+name)
     if errors:
         print('\n'.join(errors));raise SystemExit(1)
-    print(f'ARM hard-float package: {len(seen)} ELF objects, all strong imports/version requirements resolved; {len(names)} native bindings exported.')
+    print(f'ARM hard-float {"probe" if a.probe else "package"}: {len(seen)} ELF objects, all strong imports/version requirements resolved; {len(names)} native bindings exported.')
     for m in seen.values():
         versions=sorted({v for _,v in m['imports'] if v and re.fullmatch(r'GLIBC_[0-9.]+',v)},key=lambda s:tuple(map(int,s[6:].split('.'))))
         print(Path(m['path']).name, 'needs', ','.join(m['needed']), 'max glibc',versions[-1] if versions else 'none')

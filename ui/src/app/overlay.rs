@@ -182,6 +182,7 @@ pub(super) struct SaveSheet {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum NamePurpose {
+    Chain,
     /// The Save sheet below receives the name; Save also writes.
     Sheet,
     Rename(String),
@@ -237,6 +238,7 @@ pub(super) enum Verb {
     Delete(String),
     SavePerf(usize),
     ReplaceSample,
+    ReplaceChain,
     UseCapture {
         path: String,
         context: super::nes_ui::CaptureContext,
@@ -250,6 +252,10 @@ pub(super) enum Verb {
     },
     /// A Perf root bulk operation (Perf).
     Perf(super::perf_root::Job),
+    /// Remove one added FV-1 instance from Routing, by its stable id.
+    RemoveInstance(u32),
+    /// Install an update file from a USB stick, then restart.
+    InstallUpdate(std::path::PathBuf),
 }
 
 pub(super) struct Confirm {
@@ -460,7 +466,9 @@ impl App {
                 if matches!(
                     self.files_ui.layers.last(),
                     Some(Layer::Confirm(Confirm {
-                        action: Verb::Run { .. } | Verb::UseCapture { .. },
+                        action: Verb::Run { .. }
+                            | Verb::UseCapture { .. }
+                            | Verb::RemoveInstance(_),
                         ..
                     }))
                 ) {
@@ -499,7 +507,7 @@ impl App {
             self.files_ui.listing.as_ref().map(|l| &l.target),
             Some(super::listing::Target::Browser { .. })
         ) {
-            self.cancel_listing();
+            self.drop_listing();
         }
         while let Some(layer) = self.files_ui.layers.pop() {
             if let Layer::Browser(b) = &layer {
@@ -902,6 +910,7 @@ impl App {
         b.place = place;
         b.rows = rows;
         self.files_ui.info.clear();
+        self.rack_ui.preview_wave = None;
         b.error = error;
         b.details = None;
         b.list.reveal(b.rows.len());
@@ -1223,7 +1232,7 @@ impl App {
         }
     }
     fn imported_performance(&self) -> bool {
-        self.device.as_ref().is_some_and(|d| d.imported())
+        self.imported_working()
     }
 
     // ----- loading -----
@@ -1335,7 +1344,7 @@ impl App {
         lines.push("as the working performance".into());
         self.files_ui.layers.push(Layer::Confirm(Confirm {
             lines,
-            loss: if self.patches.iter().any(|p| p.dirty) {
+            loss: if self.working_unsaved() {
                 "Unsaved changes to the working performance are lost.".into()
             } else {
                 "The working performance is replaced.".into()
@@ -1374,6 +1383,7 @@ impl App {
         };
         match c.action {
             Verb::Delete(path) => self.delete_path(&path),
+            Verb::ReplaceChain => self.chain_replace(),
             Verb::ReplaceSample => self.write_save(true),
             Verb::UseCapture { path, context } => self.run_use_capture(&path, context),
             Verb::SavePerf(slot) => self.queue_save_perf(slot),
@@ -1385,6 +1395,7 @@ impl App {
                 Err(e) => self.error(&e),
             },
             Verb::Run { op, slot } => self.run_clear(op, slot),
+            Verb::RemoveInstance(id) => self.remove_audio_instance(id),
             verb => {
                 let label = match &verb {
                     Verb::LoadSlot(i) => format!("Loading performance {:02}", i + 1),
@@ -1458,6 +1469,13 @@ impl App {
                 self.sync_device_view();
                 saved.map(|_| format!("Saved performance {:02} {}", slot + 1, self.performance))
             }
+            Verb::InstallUpdate(file) => match &mut self.device {
+                Some(d) => d
+                    .install_update(&file)
+                    .and_then(|_| d.restart())
+                    .map(|_| "Update installed. Restarting".into()),
+                None => Err("Updates install only on the GR-1".into()),
+            },
             _ => Ok(String::new()),
         };
         self.sync_device_view();
@@ -1615,6 +1633,14 @@ impl App {
     // ----- the Save sheet -----
 
     pub(super) fn open_save_sheet(&mut self, kind: DataKind) {
+        // Module and routing changes live in the performance, not the patch:
+        // with only those unsaved, Save offers the performance.
+        let kind = if kind == DataKind::Patch && !self.patch().dirty && self.performance_edited() {
+            self.notify("Module changes are saved with the performance");
+            DataKind::Perf
+        } else {
+            kind
+        };
         self.live = None;
         self.modal = None;
         self.panel_sidebar = false;
@@ -1881,6 +1907,11 @@ impl App {
 
     pub(super) fn open_name_editor(&mut self, purpose: NamePurpose) {
         let (title, name, limit) = match &purpose {
+            NamePurpose::Chain => (
+                "Save effect chain".into(),
+                self.chain_name().replace(" · Modified", ""),
+                48,
+            ),
             NamePurpose::Sheet => match self.files_ui.layers.last() {
                 Some(Layer::Save(s)) => (
                     format!("Save {}", s.kind.word()),
@@ -2032,6 +2063,10 @@ impl App {
             return;
         }
         let result: Result<String, String> = match &purpose {
+            NamePurpose::Chain => {
+                self.chain_save_name(&name);
+                return;
+            }
             NamePurpose::Sheet => {
                 self.files_ui.layers.pop();
                 if let Some(Layer::Save(s)) = self.files_ui.layers.last_mut() {
@@ -2120,8 +2155,14 @@ impl App {
             Err(e) => self.error(&e),
         }
     }
-    /// Keep the Files page listing current after a browser edit.
+    /// Keep the Files page listing current after an edit (browser or Files
+    /// page), keeping the edit's result as the notice.
     pub(super) fn refresh_files_listing(&mut self) {
+        self.list_files_folder(true);
+    }
+    /// Read the Files folder: a relist after an operation, or the player's
+    /// browsing, which ends with "Folder listed".
+    pub(super) fn list_files_folder(&mut self, relist: bool) {
         if let Some(d) = &self.device {
             let path = self.directory.clone();
             let focus = self
@@ -2131,14 +2172,16 @@ impl App {
                 .get(self.perf.files.list.focus)
                 .map(|r| r.key.clone());
             let job = d.start_listing(path.clone().into());
-            self.begin_listing(
-                job,
-                super::listing::Target::Files {
-                    path,
-                    focus,
-                    at_locations: self.perf.files.at_locations,
-                },
-            );
+            let target = super::listing::Target::Files {
+                path,
+                focus,
+                at_locations: self.perf.files.at_locations,
+            };
+            if relist {
+                self.begin_relist(job, target);
+            } else {
+                self.begin_listing(job, target);
+            }
         }
     }
 }

@@ -1,0 +1,82 @@
+; NumberZ original. Standard moving-delay/window recurrences; no imported program code.
+; Native reference clock32768Hz. CHO interpolation/range has SDK fidelity limits.
+; Opal: mono excitation, opposed shifts. POT0 amount0..~13.6cents, native steps, POT1 stereo width, POT2 wet. Dry latency1024.
+mem mono 2049
+skp run,2
+wldr RMP0,0,2048
+wldr RMP1,0,2048
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG20
+sof 0.00439453125,0.0
+and $FFF000
+wrax RMP0_RATE,-1.0
+wrax RMP1_RATE,0.0
+ldax RMP0_RATE
+skp zro,2
+clr
+skp zro,1
+jam 0
+ldax RMP1_RATE
+skp zro,2
+clr
+skp zro,1
+jam 1
+rdax ADCL,0.5
+rdax ADCR,0.5
+wra mono,0.0
+cho rda,RMP0,REG|COMPC,mono
+cho rda,RMP0,0,mono+1
+wrax REG0,0.0
+cho rda,RMP0,REG|COMPC|RPTR2,mono
+cho rda,RMP0,RPTR2,mono+1
+cho sof,RMP0,NA|COMPC,0
+wrax REG1,0.0
+ldax REG0
+cho sof,RMP0,NA,0
+rdax REG1,1.0
+wrax REG2,0.0
+cho rda,RMP1,REG|COMPC,mono
+cho rda,RMP1,0,mono+1
+wrax REG0,0.0
+cho rda,RMP1,REG|COMPC|RPTR2,mono
+cho rda,RMP1,RPTR2,mono+1
+cho sof,RMP1,NA|COMPC,0
+wrax REG1,0.0
+ldax REG0
+cho sof,RMP1,NA,0
+rdax REG1,1.0
+wrax REG3,0.0
+rda mono+1024,1.0
+wrax REG4,0.0
+ldax REG2
+rdax REG3,-1.0
+sof 0.5,0.0
+mulx REG21
+wrax REG5,0.0
+ldax REG2
+rdax REG3,1.0
+sof 0.5,0.0
+wrax REG6,1.0
+rdax REG5,1.0
+wrax REG2,0.0
+ldax REG6
+rdax REG5,-1.0
+wrax REG3,0.0
+ldax REG2
+rdax REG4, -1.0
+mulx REG22
+rdax REG4, 1.0
+wrax DACL, 0.0
+ldax REG3
+rdax REG4, -1.0
+mulx REG22
+rdax REG4, 1.0
+wrax DACR, 0.0

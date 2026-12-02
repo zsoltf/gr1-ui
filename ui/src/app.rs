@@ -1,12 +1,33 @@
+mod audio_add;
+mod audio_canvas;
+mod audio_matrix;
+mod browser;
+mod capture_ui;
+#[cfg(test)]
+mod chain_tests;
+mod chain_ui;
 mod comparison;
 mod components;
+mod cpu_benchmark;
 mod device_ui;
+#[cfg(test)]
+mod editing_tests;
+#[cfg(test)]
+mod envelope_tests;
+mod envelope_ui;
+mod filters;
+#[cfg(test)]
+mod instance_tests;
 mod listing;
 mod macro_assign;
 mod macro_draw;
 mod macros_ui;
+mod main_face;
 #[cfg(test)]
 mod main_tests;
+mod menu_study;
+mod motion_draw;
+mod motion_ui;
 mod navigation;
 mod nes_ui;
 mod overlay;
@@ -14,6 +35,7 @@ mod overlay_draw;
 #[cfg(test)]
 mod panel_tests;
 mod patch_draw;
+mod patch_menu;
 mod patch_root;
 mod perf_draw;
 mod perf_files;
@@ -21,6 +43,14 @@ mod perf_pages;
 mod perf_root;
 mod performance;
 mod pickup;
+mod rack;
+mod rack_input;
+mod rack_more;
+mod rack_pages;
+#[cfg(test)]
+mod rack_usability_tests;
+mod resonate_perform;
+mod routing_views;
 mod sample_draw;
 mod sample_root;
 #[cfg(test)]
@@ -146,6 +176,7 @@ enum Action {
     OpenMenu(usize, usize),
     /// Desktop pointer in the Patch root: a page of the strip.
     PatchPage(usize),
+    PatchDirectory,
     /// Desktop pointer in the Patch root: focus an item and press it.
     PatchItem(patch_root::Item),
 }
@@ -214,24 +245,40 @@ impl ListView {
     }
 }
 struct App {
+    capture_ui: capture_ui::Ui,
     nes_ui: nes_ui::NesUi,
     demo_started: Instant,
-    /// Tests pin the desktop demo's clock so a simulated trace is the same
-    /// every run.
-    #[cfg(test)]
+    /// Tests and opt-in render benchmarks pin disposable desktop time.
     demo_clock: Option<f32>,
     #[cfg(test)]
     render_passes: usize,
+    #[cfg(test)]
+    render_profile: Option<std::rc::Rc<crate::draw::tests::Profile>>,
+    #[cfg(test)]
+    fixture_strip_columns: Option<Vec<(f32, f32)>>,
+    #[cfg(test)]
+    fixture_waves: Option<[Vec<(f32, f32)>; 4]>,
+    #[cfg(test)]
+    fixture_grains: Option<Vec<(f32, f32)>>,
+    #[cfg(test)]
+    fixture_part_grains: Option<[Vec<(f32, f32)>; 4]>,
+    #[cfg(test)]
+    fixture_scan: Option<[f32; 4]>,
+    #[cfg(test)]
+    fixture_wave_generation: Option<u64>,
+    #[cfg(test)]
+    fixture_record_fraction: Option<f32>,
     panel_mode: bool,
     menu_root: usize,
     panel_sidebar: bool,
     list_action_origin: Option<Action>,
-    page_return: Option<(usize, usize, usize, usize, Action)>,
+    page_return: Vec<patch_root::Visit>,
     focus_target: Option<Action>,
     focus_memory: HashMap<String, Action>,
     rendered_context: String,
     navigation_dirty: bool,
-    device_states: Vec<Option<crate::device::abi::Ipc>>,
+    main_face: main_face::Ui,
+    device_view: Option<crate::device::view::Revisions>,
     metadata_sync: Instant,
     native_poll_time: Duration,
     view_sync_time: Duration,
@@ -263,6 +310,15 @@ struct App {
     playing: bool,
     recording: Option<usize>,
     aux_recording: bool,
+    /// Test stand-in for the native playing_notes, which only a device has.
+    #[cfg(test)]
+    test_voices_playing: Option<[bool; 4]>,
+    /// Test stand-in for Device::imported, which only a device has.
+    #[cfg(test)]
+    test_imported: bool,
+    /// Notifications the engine still owes for this host's part edits
+    /// (enable, disable, focus); see device::part_echo.
+    engine_echo: Vec<crate::device::EchoStep>,
     modal: Option<Modal>,
     hits: Vec<Hit>,
     focus: Option<usize>,
@@ -281,11 +337,12 @@ struct App {
     selected_param: usize,
     performance_slot: usize,
     performance_library: Vec<(String, Vec<Patch>)>,
+    performance_shared: Vec<crate::resonator::Shared>,
     performance_parts: Vec<([usize; 4], [bool; 4], [f32; 4])>,
     performance_configs: Vec<[([usize; 4], [bool; 4], [f32; 4]); 4]>,
     performance_snapshot: Vec<usize>,
     touch: status::Touch,
-    dsp_peak: Option<(f32, Instant)>,
+    dsp_display: status::DspDisplay,
     comparison: Option<crate::compare::Comparison<Patch>>,
     /// GR1_UI_PANEL_TRACE=1: log every received panel event (device_ui.rs).
     panel_trace: bool,
@@ -316,7 +373,15 @@ struct App {
     strip_drawn: Option<(Duration, &'static str)>,
     /// The Patch root's pages, focus memory and grab .
     patch_ui: patch_root::PatchRoot,
+    fx_ui: filters::Ui,
+    audio_ui: audio_matrix::Ui,
     macros_ui: macros_ui::Ui,
+    motion_ui: motion_ui::Ui,
+    envelope_ui: envelope_ui::Ui,
+    rack_ui: rack::Ui,
+    shared: crate::resonator::Shared,
+    /// The device's shared modules differ from the loaded/saved performance.
+    shared_edited: bool,
 }
 impl App {
     fn new() -> Self {
@@ -347,24 +412,48 @@ impl App {
         let catalog = catalog::catalog();
         Self {
             nes_ui: Default::default(),
+            capture_ui: Default::default(),
             patch_ui: patch_root::PatchRoot::new(&catalog),
+            fx_ui: Default::default(),
+            audio_ui: Default::default(),
             macros_ui: Default::default(),
+            motion_ui: Default::default(),
+            envelope_ui: Default::default(),
+            rack_ui: Default::default(),
+            shared: Default::default(),
+            shared_edited: false,
             catalog,
             demo_started: Instant::now(),
-            #[cfg(test)]
             demo_clock: None,
             #[cfg(test)]
             render_passes: 0,
+            #[cfg(test)]
+            render_profile: None,
+            #[cfg(test)]
+            fixture_strip_columns: None,
+            #[cfg(test)]
+            fixture_waves: None,
+            #[cfg(test)]
+            fixture_grains: None,
+            #[cfg(test)]
+            fixture_part_grains: None,
+            #[cfg(test)]
+            fixture_scan: None,
+            #[cfg(test)]
+            fixture_wave_generation: None,
+            #[cfg(test)]
+            fixture_record_fraction: None,
             panel_mode: false,
             menu_root: 0,
             panel_sidebar: false,
             list_action_origin: None,
-            page_return: None,
+            page_return: Vec::new(),
             focus_target: None,
             focus_memory: HashMap::new(),
             rendered_context: String::new(),
             navigation_dirty: true,
-            device_states: vec![None; 32],
+            main_face: Default::default(),
+            device_view: None,
             metadata_sync: Instant::now() - Duration::from_secs(2),
             native_poll_time: Duration::ZERO,
             view_sync_time: Duration::ZERO,
@@ -373,11 +462,12 @@ impl App {
             appearance: Appearance::default(),
             performance_slot: 0,
             performance_library,
+            performance_shared: vec![Default::default(); 4],
             performance_parts: vec![([0, 1, 2, 3], [true, true, false, false], [80.; 4]); 4],
             performance_configs: vec![[([0, 1, 2, 3], [true, true, false, false], [80.; 4]); 4]; 4],
             performance_snapshot: vec![0; 4],
             touch: status::Touch::default(),
-            dsp_peak: None,
+            dsp_display: Default::default(),
             comparison: None,
             saved: patches.clone(),
             patches,
@@ -403,6 +493,11 @@ impl App {
             playing: false,
             recording: None,
             aux_recording: false,
+            #[cfg(test)]
+            test_voices_playing: None,
+            #[cfg(test)]
+            test_imported: false,
+            engine_echo: vec![],
             modal: None,
             hits: vec![],
             focus: None,
@@ -454,6 +549,18 @@ impl App {
         &mut self.patches[i]
     }
     fn value(&self, s: &Setting) -> f32 {
+        if let Some(v) = self.instance_value(&s.id) {
+            return v;
+        }
+        if let Some(value) = self.shared.post.get(&s.id) {
+            return value;
+        }
+        if let Some(value) = self.shared.motion.get(&s.id) {
+            return value;
+        }
+        if let Some(value) = self.shared.sound.get(&s.id) {
+            return value;
+        }
         if s.system {
             self.system.get(&s.id)
         } else {
@@ -512,13 +619,24 @@ impl App {
                     p.rect(Rect(r.0 + 12, r.1 + r.3 - 3, r.2 - 24, 2), ACTIVE);
                 }
             }
+        } else if primary {
+            p.round_rect(r, 3, BLUE);
+            p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 2, BLUE_WASH);
         } else {
-            p.rect(r, if primary { PRIMARY } else { PANEL });
-            p.border(r, if primary { PRIMARY } else { EDGE });
+            p.round_rect(r, 3, CAP_EDGE);
+            p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 2, CAP);
         }
         let padding = 12;
+        let centred = !navigation
+            && p.width_in(Face::Regular, label, 16) < (r.2 - padding * 2) as f32
+            && !label.contains("  ");
+        let left = if centred {
+            r.0 + ((r.2 as f32 - p.width_in(Face::Regular, label, 16)) / 2.).round() as i32
+        } else {
+            r.0 + padding
+        };
         p.fit(
-            r.0 + padding,
+            left,
             r.1 + (r.3 - 17) / 2 - 2,
             16,
             r.2 - padding * 2,
@@ -571,6 +689,26 @@ impl App {
         }
     }
     fn render(&mut self, p: &mut Painter) {
+        // Each frame starts with focus marks shown; dialogs hide the page's.
+        p.hide_focus = false;
+        let retained = !self.nes_active();
+        #[cfg(test)]
+        let retained = retained && !p.bypass_aa_cache && !p.reference_aa;
+        p.begin_frame(retained);
+        self.render_contents(p);
+        self.draw_install_notice(p);
+        p.finish_frame();
+    }
+    fn render_contents(&mut self, p: &mut Painter) {
+        #[cfg(test)]
+        {
+            self.render_profile = p.profile.clone();
+        }
+        {
+            #[cfg(test)]
+            let _scope = crate::draw::tests::measure(p, 12);
+            self.motion_frame();
+        }
         if self.nes_active() {
             self.hits.clear();
             self.list = None;
@@ -580,7 +718,11 @@ impl App {
             self.rendered_context = self.focus_context();
             return;
         }
-        self.assignment_context();
+        {
+            #[cfg(test)]
+            let _scope = crate::draw::tests::measure(p, 13);
+            self.assignment_context();
+        }
         self.render_pass(p);
         if self.navigation_dirty {
             // One layout correction can reveal a focused row after an editor resizes a list.
@@ -593,16 +735,40 @@ impl App {
         {
             self.render_passes += 1;
         }
-        p.theme = self.appearance.theme;
+        p.set_theme(self.appearance.theme);
         p.brightness = self.appearance.brightness;
-        p.clear();
+        let mut interface = self.appearance.theme.interface();
+        interface.rack = self.appearance.rack.unwrap_or(interface.rack);
+        interface.wires = self.appearance.wires.unwrap_or(interface.wires);
+        interface.main = self.appearance.main.unwrap_or(interface.main);
+        p.interface = interface;
+        p.editing = self.encoder_editing();
+        {
+            #[cfg(test)]
+            let _scope = crate::draw::tests::measure(p, 14);
+            if self.tab == 1
+                && self.modal.is_none()
+                && !self.overlay_active()
+                && self.patch_ui.page == patch_root::RESONATOR
+                && self.motion_ui.view <= 3
+            {
+                p.clear_around(Rect(0, 50, 800, 374));
+            } else {
+                p.clear();
+            }
+        }
         self.hits.clear();
         self.list = None;
         self.list_hits.clear();
         // Every frame, so the readout never reports a change older than its hold.
-        self.expire_comparison();
-        self.track_touch();
-        self.observe_sample_state();
+        {
+            #[cfg(test)]
+            let _scope = crate::draw::tests::measure(p, 15);
+            self.expire_comparison();
+            self.track_touch();
+            self.observe_sample_state();
+            self.chain_watch();
+        }
         if self.overlay_active() {
             self.draw_overlay(p);
             return;
@@ -627,12 +793,12 @@ impl App {
             self.draw_patch_root(p);
             return;
         }
-        p.text(20, 5, 17, "GR-1", BLUE);
-        p.fit(74, 9, 10, 158, &self.performance.to_uppercase(), MUTED);
+        p.text(20, 5, 16, "GR-1", BLUE);
+        p.fit(74, 9, 11, 158, &self.performance.to_uppercase(), MUTED);
         p.fit(
             20,
             27,
-            23,
+            24,
             260,
             &format!("{:02}  {}", self.parts[self.part] + 1, self.patch().name),
             INK,
@@ -644,7 +810,7 @@ impl App {
             });
         }
         if self.patch().dirty {
-            p.text(282, 35, 10, "EDITED", AMBER);
+            p.text(282, 35, 11, "EDITED", AMBER);
         }
         if !self.panel_mode {
             for i in 0..4 {
@@ -688,7 +854,7 @@ impl App {
             p.text(
                 414,
                 34,
-                12,
+                13,
                 if self.enabled[self.part] {
                     "ENABLED"
                 } else {
@@ -706,9 +872,9 @@ impl App {
                 true,
             );
         } else if let Some(device) = self.device.as_ref().filter(|_| self.get("dsp") != 0.) {
-            p.text(282, 9, 10, &format!("DSP {:.0}%", device.dsp * 100.), MUTED);
+            p.text(282, 9, 11, &format!("DSP {:.0}%", device.dsp * 100.), MUTED);
         } else if !self.panel_mode {
-            p.text(282, 9, 10, "Rename", MUTED);
+            p.text(282, 9, 11, "Rename", MUTED);
         }
         p.line(16, 64, 784, 64, LINE);
         if self.modal.is_none() {
@@ -769,7 +935,7 @@ impl App {
                 p.fit(28, 443, 13, 740, &self.toast, AMBER);
             } else {
                 p.rect(Rect(16, 3, 222, 21), BG);
-                p.fit(20, 6, 12, 214, &self.toast, AMBER);
+                p.fit(20, 6, 13, 214, &self.toast, AMBER);
             }
         }
         self.finish_focus(p);
@@ -851,6 +1017,11 @@ impl App {
         }
     }
     fn target_range(&self, target: LiveTarget) -> (f32, f32, f32) {
+        if let LiveTarget::Setting(i) = target {
+            if let Some(range) = self.shared.motion.range(&self.catalog[i].id) {
+                return range;
+            }
+        }
         match target {
             LiveTarget::Param(i, alt) => {
                 let range = self.param_range(i, alt);
@@ -862,13 +1033,43 @@ impl App {
                     range
                 }
             }
-            LiveTarget::Setting(i) => match self.catalog[i].kind {
-                Kind::Number { min, max, step, .. } => (min, max, step),
-                _ => (0., 1., 1.),
-            },
+            LiveTarget::Setting(i) => {
+                let id = self.catalog[i].id.as_str();
+                // A voice slider plays Root up to Root + Range; the engine
+                // refuses notes outside it ("Voice slider range is 60 to 72").
+                if id.starts_with("voice") && id.ends_with("_pitch") {
+                    let root = self.get("root");
+                    return (root, root + self.get("range"), 1.);
+                }
+                match self.catalog[i].kind {
+                    Kind::Number { min, max, step, .. } => (min, max, step),
+                    _ => (0., 1., 1.),
+                }
+            }
             LiveTarget::Route(..) => (-1., 1., 0.01),
             LiveTarget::PartVolume(_) => (0., 100., 1.),
         }
+    }
+    /// Split 1 never passes Split 2 (and the reverse); other values pass.
+    fn ordered_split(&self, index: usize, value: f32) -> f32 {
+        match self.catalog[index].id.as_str() {
+            "split1" => value.min(self.get("split2")),
+            "split2" => value.max(self.get("split1")),
+            _ => value,
+        }
+    }
+    /// The encoder is changing a value: Select keeps it, Escape restores it.
+    /// Every root's grab counts, so editing looks the same on every page.
+    fn encoder_editing(&self) -> bool {
+        self.live.is_some()
+            || self.perf.grab.is_some()
+            || self.sample_ui.grab.is_some()
+            || self.macros_ui.grab.is_some()
+            || self.motion_ui.route_grab.is_some()
+            || self.patch_ui.choice.is_some()
+            || self.envelope_ui.choice.is_some()
+            || self.audio_ui.grab.is_some()
+            || self.nes_ui.sound_grab.is_some()
     }
     fn start_live(&mut self, target: LiveTarget) {
         if self.live.map(|l| l.target) == Some(target) {
@@ -895,6 +1096,12 @@ impl App {
             self.live.as_mut().unwrap().draft = Some(value);
             return;
         }
+        // Keyboard zones stay ordered while either boundary moves, on the
+        // device as on the desktop.
+        let value = match edit.target {
+            LiveTarget::Setting(i) => self.ordered_split(i, value),
+            _ => value,
+        };
         if self.device_live(edit.target, value) {
             return;
         }
@@ -909,18 +1116,7 @@ impl App {
                 }
                 self.patch_mut().dirty = true;
             }
-            LiveTarget::Setting(i) => {
-                // Keep keyboard zones ordered while adjusting either boundary.
-                let s = &self.catalog[i];
-                let value = if s.id == "split1" {
-                    value.min(self.get("split2"))
-                } else if s.id == "split2" {
-                    value.max(self.get("split1"))
-                } else {
-                    value
-                };
-                self.set(i, value);
-            }
+            LiveTarget::Setting(i) => self.set(i, value),
             LiveTarget::PartVolume(part) => self.volumes[part] = value,
             LiveTarget::Route(source, dest) => {
                 self.patch_mut().routes[source][dest] = value;
@@ -985,7 +1181,7 @@ impl App {
                     Face::Condensed,
                     rail.0 + (zero * rail.2 as f32) as i32 - 4,
                     rail.1 + 23,
-                    14,
+                    13,
                     "0",
                     INK2,
                 );
@@ -1016,20 +1212,20 @@ impl App {
         if self.panel_mode {
             p.rect(Rect(x, y, w, 62), PANEL);
             p.fit(x + 12, y + 9, 13, 400, &name, MUTED);
-            p.fit(x + 12, y + 30, 22, 400, &display, AMBER);
-            p.fit(x + w - 170, y + 23, 12, 158, if matches!(edit.target, LiveTarget::Setting(i) if self.catalog[i].id == "sample_size") { "Select / Resize buffer" } else { "Turn to adjust" }, MUTED);
+            p.fit(x + 12, y + 30, 20, 400, &display, AMBER);
+            p.fit(x + w - 170, y + 23, 13, 158, if matches!(edit.target, LiveTarget::Setting(i) if self.catalog[i].id == "sample_size") { "Select / Resize buffer" } else { "Turn to adjust" }, MUTED);
             return;
         }
         p.round_rect(Rect(x, y, w, 62), 5, PANEL);
         p.fit(
             x + 12,
             y + 5,
-            12,
+            13,
             w - 325,
             &format!("{name}   {display}"),
             AMBER,
         );
-        p.text(x + w - 270, y + 7, 10, "LIVE", MUTED);
+        p.text(x + w - 270, y + 7, 11, "LIVE", MUTED);
         let (min, max, _) = self.target_range(edit.target);
         let fraction = if max <= min {
             0.
@@ -1130,16 +1326,7 @@ impl App {
             })
             .collect()
     }
-    fn fx_controls(&self) -> &'static [&'static str] {
-        match self.get("fx_map") as usize {
-            0 => &["cutoff", "resonance"],
-            1 => &["sub_freq", "sub_amp"],
-            2 => &["delay_time", "delay_feedback"],
-            3 => &["distortion"],
-            4 => &["bit_reduction", "rate_reduction"],
-            _ => &["reverb_time", "reverb_amount"],
-        }
-    }
+
     fn scroll_key(&self) -> (usize, usize, usize) {
         (self.tab, self.group, 0)
     }
@@ -1168,16 +1355,30 @@ impl App {
     fn reset_file_scroll(&mut self) {
         self.scroll_offsets.insert((5, 3, 0), 0);
     }
+
     fn draw_modal(&mut self, p: &mut Painter) {
         let modal = self.modal.clone().unwrap();
         self.hits.clear();
-        p.rect(Rect(0, 64, 800, 416), BG);
-        p.rect(Rect(336, 0, 464, 64), BG);
-        p.line(16, 64, 784, 64, LINE);
+        // The shared page frame: header, cleared page, menu status bar.
+        p.rect(Rect(0, 0, 800, 424), BG);
+        let (verb, rest) = match &modal {
+            Modal::Edit { index, .. } => (self.catalog[*index].name.clone(), String::new()),
+            Modal::Slots { operation, .. } => match *operation {
+                "assign_part" => ("Assign preset".into(), format!("to part {}", self.part + 1)),
+                "load_patch" => ("Load patch".into(), "into the current preset".into()),
+                "copy_sample" => ("Copy sample".into(), "to a preset".into()),
+                _ => ("Copy patch".into(), "to a preset".into()),
+            },
+            Modal::Confirm(op) => (
+                operation_text(op, self.device.is_some()).0.to_string(),
+                String::new(),
+            ),
+        };
+        components::draw_header(p, &verb, &rest, &[]);
+        self.menu_status_bar(p, false);
         match modal {
             Modal::Edit { index, value } => {
                 let s = self.catalog[index].clone();
-                p.text(24, 81, 25, &s.name, INK);
                 match &s.kind {
                     Kind::Toggle => {
                         for (i, label) in ["Off", "On"].iter().enumerate() {
@@ -1219,26 +1420,11 @@ impl App {
                     self.modal_footer(p);
                 }
             }
-            Modal::Slots { operation, bank } => {
-                p.text(
-                    24,
-                    80,
-                    23,
-                    if operation == "assign_part" {
-                        "Choose a preset for this part"
-                    } else if operation == "load_patch" {
-                        "Load saved patch into current slot"
-                    } else if operation == "copy_sample" {
-                        "Copy sample to preset"
-                    } else {
-                        "Copy current patch to slot"
-                    },
-                    INK,
-                );
+            Modal::Slots { bank, .. } => {
                 for i in 0..4 {
                     self.button(
                         p,
-                        Rect(24 + i as i32 * 189, 121, 176, 44),
+                        Rect(16 + i as i32 * 194, 64, 186, 40),
                         &format!("Bank {}", i + 1),
                         Action::SlotBank(i),
                         i == bank,
@@ -1249,22 +1435,21 @@ impl App {
                     self.button(
                         p,
                         Rect(
-                            24 + (i % 2) as i32 * 378,
-                            179 + (i / 2) as i32 * 45,
-                            366,
-                            42,
+                            16 + (i % 2) as i32 * 388,
+                            124 + (i / 2) as i32 * 52,
+                            380,
+                            44,
                         ),
                         &format!("{:02}  {}", n + 1, self.patches[n].name),
                         Action::ChooseSlot(n),
                         false,
                     );
                 }
-                self.button(p, Rect(24, 369, 150, 48), "Cancel", Action::Cancel, false);
+                self.button(p, Rect(16, 340, 150, 44), "Cancel", Action::Cancel, false);
             }
             Modal::Confirm(op) => {
-                let (title, body) = operation_text(op, self.device.is_some());
-                p.text(24, 87, 27, title, INK);
-                p.wrap(24, 140, 78, body, MUTED);
+                let (_, body) = operation_text(op, self.device.is_some());
+                p.wrap(24, 72, 78, body, MUTED);
                 self.button(p, Rect(24, 353, 160, 56), "Cancel", Action::Cancel, false);
                 self.button(
                     p,
@@ -1308,7 +1493,7 @@ impl App {
                 Face::Condensed,
                 30 + (zero * 732.) as i32,
                 279,
-                14,
+                13,
                 "0",
                 INK2,
             );
@@ -1316,8 +1501,8 @@ impl App {
             p.rect(Rect(34, 253, x - 34, 5), ACTIVE);
         }
         p.rect(Rect(x - 8, 237, 16, 37), AMBER);
-        p.text(24, 279, 10, &format!("{min}"), MUTED);
-        p.text(731, 279, 10, &format!("{max}"), MUTED);
+        p.text(24, 279, 11, &format!("{min}"), MUTED);
+        p.text(731, 279, 11, &format!("{max}"), MUTED);
         self.hits.push(Hit {
             r,
             a: Action::Set(value),
@@ -1332,6 +1517,10 @@ impl App {
         }
     }
     fn back(&mut self) {
+        if self.main_face.quick_focus.take().is_some() {
+            self.assignment_input().status_focus(false);
+            return;
+        }
         self.navigation_dirty = true;
         let before = self.remember_focus();
         if self.modal.is_some() {
@@ -1340,12 +1529,8 @@ impl App {
             self.action(Action::UndoLive);
         } else if self.list_action_origin.take().is_some() {
             // Leaving item actions restores the row remembered before entry.
-        } else if let Some((tab, group, page, source, action)) = self.page_return.take() {
-            self.tab = tab;
-            self.group = group;
-            self.page = page;
-            self.source = source;
-            self.focus_memory.insert(self.focus_context(), action);
+        } else if !self.page_return.is_empty() {
+            self.patch_previous();
         } else if self.tab != 0 && self.panel_mode {
             if self.panel_sidebar {
                 self.tab = 0;
@@ -1373,6 +1558,7 @@ impl App {
         self.assignment_invalidate();
         self.navigation_dirty = true;
         if matches!(a, Action::Nav(_)) {
+            self.chain_leave();
             self.macros_ui.grab = None;
         }
         let before = self.remember_focus();
@@ -1383,11 +1569,15 @@ impl App {
             return;
         }
         match a {
+            Action::PatchDirectory => self.open_patch_directory(),
             Action::PatchPage(page) => {
                 self.patch_keep();
-                self.patch_ui.entered = None;
-                self.patch_ui.on_strip = false;
-                self.patch_ui.page = page;
+                self.browse_patch_page(page);
+                if patch_menu::top_page(page) == patch_root::AUDIO_MATRIX {
+                    self.open_modules();
+                } else {
+                    self.patch_ui.on_strip = false;
+                }
             }
             Action::PatchItem(item) => self.click_patch_item(item),
             // The Perf root's page strip, clicked on the desktop.
@@ -1398,7 +1588,7 @@ impl App {
                 self.perf_enter_page();
             }
             Action::OpenMenu(tab, group) => {
-                self.page_return = None;
+                self.page_return.clear();
                 self.modal = None;
                 self.live = None;
                 self.tab = tab;
@@ -1431,13 +1621,18 @@ impl App {
                 // The Mod tab's pages live in the Patch root now.
                 let tab = if tab == 2 {
                     self.patch_ui.page = patch_root::MATRIX;
+                    self.patch_ui.module_nav = false;
+                    self.patch_ui.on_strip = false;
+                    self.patch_ui.shortcut = false;
                     1
                 } else {
                     tab
                 };
                 self.patch_ui.choice = None;
                 self.patch_ui.entered = None;
-                self.page_return = None;
+                if tab != 1 || self.tab != 1 {
+                    self.page_return.clear();
+                }
                 self.navigation[self.tab] = (self.group, self.page);
                 self.modal = None;
                 self.live = None;
@@ -1606,7 +1801,17 @@ impl App {
                     self.parts[self.part] = i;
                 }
             }
-            Action::PartEnable(i) => self.enabled[i] = !self.enabled[i],
+            Action::PartEnable(i) => {
+                self.enabled[i] = !self.enabled[i];
+                // As on the device (device::toggle_part): turning off the
+                // focused part focuses the lowest-numbered part still on.
+                if !self.enabled[i] && self.part == i {
+                    if let Some(remaining) = (0..4).find(|q| self.enabled[*q]) {
+                        self.live = None;
+                        self.part = remaining;
+                    }
+                }
+            }
             Action::EditVolume(i) => {
                 if self.part != i {
                     self.live = None;
@@ -1709,6 +1914,7 @@ impl App {
             "scale" => Some((patch_root::VOICES, Some(patch_root::Item::Scale))),
             "fx_knobs" | "effects" => Some((patch_root::FX, None)),
             "timing" => Some((patch_root::TIMING, None)),
+            "resonate" => Some((patch_root::RESONATOR, None)),
             "envelope" => Some((
                 patch_root::SHAPE,
                 Some(patch_root::Item::Setting(self.setting_index("attack"))),
@@ -1779,10 +1985,12 @@ impl App {
                     self.modal = Some(Modal::Confirm("save_perf_as"));
                     return;
                 }
+                self.perf_demo_slots(self.performance_slot);
                 for p in &mut self.patches {
                     p.dirty = false;
                 }
                 self.saved = self.patches.clone();
+                self.performance_shared[self.performance_slot] = self.shared.clone();
                 self.performance_library[self.performance_slot] =
                     (self.performance.clone(), self.patches.clone());
                 self.performance_parts[self.performance_slot] =
@@ -1864,6 +2072,7 @@ impl App {
                     })
                     .collect();
                 self.performance = "New performance".into();
+                self.write_shared(Default::default());
             }
             "save_perf_as" => {
                 self.performance_slot = self.selected_performance;
@@ -1874,8 +2083,10 @@ impl App {
                 self.performance_slot = self
                     .selected_performance
                     .min(self.performance_library.len() - 1);
+                self.perf_demo_slots(self.performance_slot);
                 let (name, patches) = self.performance_library[self.performance_slot].clone();
                 self.performance = name;
+                self.write_shared(self.performance_shared[self.performance_slot].clone());
                 self.patches = patches;
                 self.saved = self.patches.clone();
                 (self.parts, self.enabled, self.volumes) =
@@ -1967,8 +2178,7 @@ impl App {
                 // The scroll rail owns this gesture.
             } else if self.modal.is_none()
                 && self.tab == 0
-                && !self.parts_overview
-                && self.enabled.iter().filter(|v| **v).count() <= 1
+                && self.main_rows().len() == 1
                 && Rect(0, 23, 544, 399).contains(x, y)
             {
                 self.drag = Some(Drag::Position);
@@ -2080,8 +2290,53 @@ fn operation_text(op: &str, device: bool) -> (&str, &str) {
     _=>("Continue?","Apply this operation to the current instrument state.")}
 }
 
+/// Present the Phoenix logo from its own texture, leaving the interface
+/// texture untouched.
+fn show_startup(
+    canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
+    creator: &sdl2::render::TextureCreator<sdl2::video::WindowContext>,
+) -> Result<(), String> {
+    let image: &[u8] = include_bytes!("../assets/startup.png");
+    let mut reader = png::Decoder::new(image)
+        .read_info()
+        .map_err(|e| e.to_string())?;
+    let mut rgb = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut rgb).map_err(|e| e.to_string())?;
+    if (info.width, info.height, info.color_type) != (800, 480, png::ColorType::Rgb) {
+        return Err("startup.png must be 800x480 RGB".into());
+    }
+    let mut texture = creator
+        .create_texture_static(PixelFormatEnum::RGB24, 800, 480)
+        .map_err(|e| e.to_string())?;
+    texture
+        .update(None, &rgb[..info.buffer_size()], 800 * 3)
+        .map_err(|e| e.to_string())?;
+    canvas.clear();
+    canvas.copy(&texture, None, None)?;
+    canvas.present();
+    Ok(())
+}
+
 pub fn run() -> Result<(), String> {
     let args = std::env::args().collect::<Vec<_>>();
+    if let Some(i) = args.iter().position(|a| a == "--menu-study") {
+        if args.iter().any(|a| a == "--device") {
+            return Err("Menu study is desktop-only".into());
+        }
+        let directory = args
+            .get(i + 1)
+            .ok_or("--menu-study requires an output directory")?;
+        return menu_study::render(Path::new(directory));
+    }
+    if args.iter().any(|a| a.starts_with("--benchmark-")) && args.iter().any(|a| a == "--device") {
+        return Err("Render benchmarks are desktop-only".into());
+    }
+    // Check before command_line can load the engine. The browser runs only
+    // disposable desktop state, without SDL initialization or audio output.
+    let browser_preview = args.iter().position(|a| a == "--browser-preview");
+    if browser_preview.is_some() && args.iter().any(|a| a == "--device") {
+        return Err("Browser preview is desktop-only".into());
+    }
     let theme_override = args
         .iter()
         .position(|a| a == "--theme")
@@ -2094,11 +2349,32 @@ pub fn run() -> Result<(), String> {
     if macro_preview && args.iter().any(|a| a == "--device") {
         return Err("Macro preview is desktop-only".into());
     }
+    let prepared_painter = if args.iter().any(|a| a == "--device")
+        && !args
+            .iter()
+            .any(|a| matches!(a.as_str(), "--check-device" | "--check-files"))
+    {
+        let mut painter = Painter::new()?;
+        let start = Instant::now();
+        App::prepare_rack_geometry(&mut painter);
+        eprintln!(
+            "[gr1-rack-prepare] geometry_ready_ms={:.3}; before native engine startup",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        Some(painter)
+    } else {
+        None
+    };
     let mut app = App::new();
     app.device = device_ui::command_line(&args)?;
+    app.capture_init();
     app.panel_mode = app.device.is_some() || args.iter().any(|a| a == "--panel-preview");
     let appearance_file = app.device.as_ref().map(|d| d.layout.appearance());
-    app.appearance = Appearance::load(appearance_file.as_deref());
+    app.appearance = if browser_preview.is_some() {
+        Appearance::default()
+    } else {
+        Appearance::load(appearance_file.as_deref())
+    };
     if let Some(theme) = theme_override {
         app.appearance.theme = theme;
     }
@@ -2109,25 +2385,46 @@ pub fn run() -> Result<(), String> {
         app.panel_mode = true;
         app.appearance.brightness = 75; // Preview only; saved preferences are unchanged.
     }
-    let mut painter = Painter::new()?;
+    if args.iter().any(|a| a == "--resonator-preview") {
+        if app.device.is_some() {
+            return Err("Resonator preview is desktop-only".into());
+        }
+        app.panel_mode = true;
+        app.open_patch_page(patch_root::RESONATOR, None);
+    }
+    let mut painter = match prepared_painter {
+        Some(painter) => painter,
+        None => Painter::new()?,
+    };
+    if app.device.is_none() && browser_preview.is_some() {
+        let file = std::env::var_os("GR1_MOTION_PREVIEW_LIBRARY")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/libgr1-resonator.dylib")
+            });
+        if file.is_file() {
+            match crate::motion::Preview::load(&file) {
+                Ok(preview) => app.motion_ui.preview = Some(preview),
+                Err(error) => eprintln!("Motion preview: {error}"),
+            }
+        }
+    }
+    if let Some(i) = browser_preview {
+        let port = match args.get(i + 1).filter(|v| !v.starts_with("--")) {
+            Some(value) => value.parse::<u16>().map_err(|e| e.to_string())?,
+            None => 8766,
+        };
+        app.panel_mode = true;
+        return browser::run(app, painter, port);
+    }
     if let Some(i) = args.iter().position(|a| a == "--benchmark-render") {
         let frames = args
             .get(i + 1)
             .ok_or("--benchmark-render needs a frame count")?
             .parse::<usize>()
             .map_err(|e| e.to_string())?
-            .clamp(60, 10000);
-        let mut elapsed = Vec::with_capacity(frames);
-        app.render(&mut painter);
-        for _ in 0..frames {
-            let start = Instant::now();
-            app.render(&mut painter);
-            elapsed.push(start.elapsed().as_secs_f64() * 1000.);
-        }
-        elapsed.sort_by(f64::total_cmp);
-        println!("CPU render only, {frames} frames: p50={:.3}ms p95={:.3}ms max={:.3}ms; engine/presentation not measured",
-            elapsed[frames / 2], elapsed[frames * 95 / 100], elapsed[frames - 1]);
-        return Ok(());
+            .max(1);
+        return cpu_benchmark::run(&args, painter, frames);
     }
     if let Some(i) = args.iter().position(|a| a == "--captures") {
         let directory = Path::new(args.get(i + 1).ok_or("--captures requires a directory")?);
@@ -2477,9 +2774,9 @@ pub fn run() -> Result<(), String> {
     let video = sdl.video()?;
     let mut window_builder = video.window(
         if app.device.is_some() {
-            "GR-1"
+            "GR-1 Phoenix 0.2"
         } else {
-            "GR-1 UI study - Rust / simulated engine"
+            "GR-1 Phoenix 0.2 - simulated engine"
         },
         if app.device.is_some() { 800 } else { 1000 },
         if app.device.is_some() { 480 } else { 600 },
@@ -2502,26 +2799,66 @@ pub fn run() -> Result<(), String> {
     let mut texture = creator
         .create_texture_streaming(PixelFormatEnum::RGBA32, 800, 480)
         .map_err(|e| e.to_string())?;
+    // The logo stays on screen for at least 1.5 s, while the engine starts,
+    // until the first interface frame replaces it.
+    let startup_shown = app.device.is_some().then(|| {
+        if let Err(e) = show_startup(&mut canvas, &creator) {
+            eprintln!("GR-1 Phoenix: startup screen: {e}");
+        }
+        Instant::now()
+    });
+    let mut upload_scratch = Vec::new();
     let mut events = sdl.event_pump()?;
     video.text_input().start();
     // Complete graphics initialization while the calling thread still has
     // its original scheduling policy. Starting native synthesis changes it.
+    if app.device.is_some() {
+        let start = Instant::now();
+        app.prepare_rack_cable_focus(&mut painter);
+        eprintln!(
+            "[gr1-rack-prepare] cable_focus_ready_ms={:.3}; before native engine startup",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
     if let Some(d) = &mut app.device {
         d.start()?;
         app.sync_device_view();
+        app.offer_update_at_startup();
     }
     app.nes_init(&sdl, &args)?;
+    if let Some(shown) = startup_shown {
+        std::thread::sleep(Duration::from_millis(1500).saturating_sub(shown.elapsed()));
+    }
+    timing::start_capture_playback(&mut app);
+    let mut rack_walk = timing::RackWalk::start(&mut app);
     let mut dirty = true;
     let period = Duration::from_nanos(1_000_000_000 / 60);
     let mut deadline = Instant::now();
     let mut timing = timing::FrameTiming::new();
+    // Diagnostic A/B only; ordinary device startup always guards the deadline.
+    let wait_guard = !(std::env::var("GR1_UI_TRACE").as_deref() == Ok("1")
+        && std::env::var("GR1_UI_TRACE_WAIT_GUARD").as_deref() == Ok("0"));
     let mut readback = timing::ReadbackTrace::new();
+    if rack_walk
+        .as_ref()
+        .is_some_and(timing::RackWalk::capture_mode)
+    {
+        timing.disable();
+        readback = timing::ReadbackTrace::with(false);
+    }
     let mut trace_dir = std::env::var_os("GR1_UI_TRACE_DIR").map(std::path::PathBuf::from);
+    if rack_walk.is_some() {
+        trace_dir = None;
+    }
     let mut captured_generation = None;
     'running: loop {
         let started = Instant::now();
         while deadline <= started {
             deadline += period;
+        }
+        if let Some(walk) = &mut rack_walk {
+            dirty |= walk.frame(&mut app, &mut painter);
+            timing.phase(walk.phase());
         }
         // The screen id the engine runs under during this frame's poll.
         let polled_screen = app.device.as_ref().and_then(|d| d.screen_id());
@@ -2531,6 +2868,9 @@ pub fn run() -> Result<(), String> {
         }
         // A running paste and the Perf root's stencils take a slice per frame.
         if app.nes_frame() {
+            dirty = true;
+        }
+        if app.capture_frame() {
             dirty = true;
         }
         if app.perf_frame() {
@@ -2546,25 +2886,66 @@ pub fn run() -> Result<(), String> {
             let draw_started = Instant::now();
             app.render(&mut painter);
             let draw_time = draw_started.elapsed();
+            let cpu_capture = rack_walk.as_mut().and_then(|walk| walk.capture(&painter));
             let present_started = Instant::now();
-            texture
-                .update(None, &painter.pixels, 800 * 4)
-                .map_err(|e| e.to_string())?;
+            let uploads = painter.pending_uploads();
+            let upload_bytes = uploads.bytes();
+            for &r @ Rect(x, y, w, h) in uploads.regions() {
+                let (pixels, pitch) = painter.upload_data(r, &mut upload_scratch);
+                texture
+                    .update(
+                        (!app.nes_active())
+                            .then(|| sdl2::rect::Rect::new(x, y, w as u32, h as u32)),
+                        pixels,
+                        pitch,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            // Keep all cumulative damage pending if any update fails above.
+            painter.uploaded();
+            let upload_done = timing.enabled().then(Instant::now);
             canvas.clear();
             canvas.copy(&texture, None, None)?;
+            if app.device.is_some() {
+                if let Some(path) = cpu_capture {
+                    match canvas.output_size().and_then(|size| {
+                        canvas
+                            .read_pixels(None, PixelFormatEnum::RGB24)
+                            .map(|rgb| (size, rgb))
+                    }) {
+                        Ok((size, rgb)) => timing::capture_gpu(&path, &painter, size, &rgb),
+                        Err(error) => {
+                            eprintln!("[gr1-gpu-capture] renderer RGB24 readback failed: {error}")
+                        }
+                    }
+                }
+            }
+            let copy_done = timing.enabled().then(Instant::now);
             canvas.present();
+            let present_time = present_started.elapsed();
+            let display_stages = upload_done.zip(copy_done).map(|(upload, copy)| {
+                [
+                    upload - present_started,
+                    copy - upload,
+                    present_time.saturating_sub(copy - present_started),
+                ]
+            });
             timing.frame(
                 app.native_poll_time,
                 app.view_sync_time,
                 draw_time,
-                present_started.elapsed(),
+                present_time,
+                display_stages,
+                upload_bytes,
+                uploads.regions().len(),
                 app.input_received.take(),
+                &app.trace_screen(),
             );
             let strip = app.strip_drawn.take();
             if let (true, Some(d)) = (readback.enabled(), &app.device) {
                 let part = d.part();
                 let sample = timing::Readback {
-                    grains: d.display.grains.clone(),
+                    grains: d.display.grains[part].iter().map(|g| (g.x, g.y)).collect(),
                     scan: d.display.scan[part],
                     position: d.display.position[part],
                     spray: d.display.spray[part],
@@ -2579,6 +2960,9 @@ pub fn run() -> Result<(), String> {
                     readback.frame(Instant::now(), t, polled_screen, part, sample, strip)
                 {
                     eprintln!("{line}");
+                    if let Some(line) = d.audio_timing_trace() {
+                        eprintln!("{line}");
+                    }
                 }
             }
             if let (Some(dir), Some(d)) = (&trace_dir, &app.device) {
@@ -2624,6 +3008,37 @@ pub fn run() -> Result<(), String> {
             250
         };
         let event = events.wait_event_timeout(wait);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if timing.enabled() {
+            let kind = match &event {
+                None => 0,
+                Some(Event::Window { .. }) => 1,
+                Some(
+                    Event::MouseMotion { .. }
+                    | Event::MouseButtonDown { .. }
+                    | Event::MouseButtonUp { .. }
+                    | Event::MouseWheel { .. },
+                ) => 2,
+                Some(Event::KeyDown { .. } | Event::KeyUp { .. } | Event::TextInput { .. }) => 3,
+                Some(
+                    Event::ControllerAxisMotion { .. }
+                    | Event::ControllerButtonDown { .. }
+                    | Event::ControllerButtonUp { .. }
+                    | Event::JoyAxisMotion { .. }
+                    | Event::JoyButtonDown { .. }
+                    | Event::JoyButtonUp { .. },
+                ) => 4,
+                Some(Event::User { .. }) => 5,
+                Some(_) => 6,
+            };
+            timing.wait(wait, remaining, kind);
+        }
+        if event.is_none() && wait_guard && app.device.is_some() && !remaining.is_zero() {
+            // SDL's millisecond timer may expire before the monotonic deadline.
+            // Keep that empty wakeup from drawing an extra frame. A returned
+            // input event continues immediately through its existing handler.
+            std::thread::sleep(remaining);
+        }
         if !app.toast.is_empty() && Instant::now() >= app.toast_until {
             app.toast.clear();
             dirty = true;
@@ -2635,10 +3050,17 @@ pub fn run() -> Result<(), String> {
         }
         match event {
             Event::Quit { .. } => break 'running,
+            Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => {
+                painter.force_full_upload();
+                dirty = true;
+            }
             Event::Window {
                 win_event: WindowEvent::Exposed | WindowEvent::SizeChanged(..),
                 ..
-            } => dirty = true,
+            } => {
+                painter.force_full_upload();
+                dirty = true;
+            }
             Event::Window {
                 win_event: WindowEvent::FocusLost,
                 ..
@@ -2723,6 +3145,11 @@ pub fn run() -> Result<(), String> {
                     "key={} mod={keymod:?} repeat={repeat}",
                     key.name()
                 ));
+                if key == Keycode::Escape && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
+                    app.exit_to_waveform();
+                    dirty = true;
+                    continue;
+                }
                 if app.assignment_key(key, true, repeat, keymod) {
                     dirty = true;
                     continue;
@@ -2752,6 +3179,11 @@ pub fn run() -> Result<(), String> {
                     _ if !app.in_patch_root() => None,
                     Keycode::Up | Keycode::Left => Some((5, 255)),
                     Keycode::Down | Keycode::Right => Some((5, 1)),
+                    Keycode::Return | Keycode::KpEnter
+                        if keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) =>
+                    {
+                        Some((28, 0))
+                    }
                     Keycode::Return | Keycode::KpEnter => Some((7, 0)),
                     Keycode::Escape => Some((14, 0)),
                     _ => None,
@@ -2982,5 +3414,547 @@ mod workflow_tests {
         assert_eq!(app.patch().params[3], 24.);
         app.action(Action::UndoLive);
         assert_eq!(app.get("grain_div"), 1.);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn benchmark_rack_pages(reference: &mut Painter, candidate: &mut Painter) {
+    fn scene() -> App {
+        let mut app = App::new();
+        app.panel_mode = true;
+        app.demo_clock = Some(0.);
+        assert!(app.device.is_none());
+        assert!(app.motion_ui.preview.is_none());
+        app.appearance.theme = Theme::Dark;
+        app.appearance.brightness = 100;
+        app.shared.sound.set("rings_enabled", 1.).unwrap();
+        app.shared.motion.set("motion_tides_enabled", 1.).unwrap();
+        app.shared.motion.set("motion_marbles_enabled", 1.).unwrap();
+        for (source, target, depth) in [(0, 1, 20.), (5, 2, 15.), (4, 4, 20.)] {
+            app.shared.motion.set_depth(target, source, depth).unwrap();
+        }
+        app.open_patch_page(patch_root::RESONATOR, None);
+        app.enter_motion_view(3);
+        app
+    }
+    fn snapshot(app: &mut App, frame: usize) {
+        let time = frame as f32 / 60.;
+        app.demo_clock = Some(time);
+        app.rack_ui.beads_at = Some(Instant::now());
+        app.motion_ui.cv =
+            std::array::from_fn(|n| (time * (1. + n as f32 * 0.13) + n as f32 * 0.7).sin());
+    }
+    fn dense_snapshot(app: &mut App, frame: usize) {
+        snapshot(app, frame);
+        let t = frame as f32 / 60.;
+        app.motion_ui.cv = std::array::from_fn(|n| {
+            (t * (19. + n as f32 * 3.) * std::f32::consts::TAU + n as f32).sin()
+        });
+    }
+    fn assert_uncached(app: &mut App, p: &mut Painter, frame: usize, dense: bool) {
+        let cached = p.pixels.clone();
+        let hits = app
+            .hits
+            .iter()
+            .map(|h| ([h.r.0, h.r.1, h.r.2, h.r.3], h.a.clone()))
+            .collect::<Vec<_>>();
+        p.bypass_aa_cache = true;
+        if dense {
+            dense_snapshot(app, frame);
+        } else {
+            snapshot(app, frame);
+        }
+        app.render(p);
+        let difference = cached.iter().zip(&p.pixels).filter(|(a, b)| a != b).count();
+        if difference > 0 {
+            let mut bbox = (800, 480, 0, 0);
+            let mut maximum = 0;
+            for (i, (a, b)) in cached
+                .chunks_exact(4)
+                .zip(p.pixels.chunks_exact(4))
+                .enumerate()
+            {
+                if a != b {
+                    bbox.0 = bbox.0.min(i % 800);
+                    bbox.1 = bbox.1.min(i / 800);
+                    bbox.2 = bbox.2.max(i % 800);
+                    bbox.3 = bbox.3.max(i / 800);
+                    for (a, b) in a.iter().zip(b) {
+                        maximum = maximum.max(a.abs_diff(*b));
+                    }
+                }
+            }
+            eprintln!("[scene-cache-difference] view={} frame={frame} bytes={difference} bbox={bbox:?} maximum={maximum}",app.motion_ui.view);
+            if let Some(dir) = std::env::var_os("GR1_PAINTER_COMPARE_DIR") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                p.png(&dir.join(format!("scene-uncached-{frame}.png")))
+                    .unwrap();
+                let uncached = std::mem::replace(&mut p.pixels, cached);
+                p.png(&dir.join(format!("scene-cached-{frame}.png")))
+                    .unwrap();
+                p.pixels = uncached;
+            }
+        }
+        assert_eq!(
+            difference, 0,
+            "revised-AA cached/uncached view{} frame{frame}",
+            app.motion_ui.view
+        );
+        let uncached = app
+            .hits
+            .iter()
+            .map(|h| ([h.r.0, h.r.1, h.r.2, h.r.3], h.a.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            hits, uncached,
+            "warm cache retains every hit/action rectangle"
+        );
+        p.bypass_aa_cache = false;
+    }
+    let mut old = scene();
+    let mut new = scene();
+    reference.reference_aa = true;
+    candidate.reference_aa = false;
+    for view in [3, 0, 1, 2] {
+        for app in [&mut old, &mut new] {
+            if app.motion_ui.view != 3 {
+                app.action(Action::PatchItem(patch_root::Item::MotionView(3)));
+            }
+            if view != 3 {
+                app.action(Action::PatchItem(patch_root::Item::MotionView(view)));
+            }
+        }
+        let mut cpu = [0.; 2];
+        let mut tick_worst = 0f64;
+        let mut control_worst = 0f64;
+        for frame in 0..5 {
+            snapshot(&mut old, frame);
+            let start = crate::draw::tests::cpu_seconds();
+            old.render(reference);
+            let a = crate::draw::tests::cpu_seconds() - start;
+            let previous = (new.rack_ui.picture.is_some(), new.rack_ui.picture_key);
+            snapshot(&mut new, frame);
+            let start = crate::draw::tests::cpu_seconds();
+            new.render(candidate);
+            let b = crate::draw::tests::cpu_seconds() - start;
+            let tick = !previous.0 || previous.1 != new.rack_ui.picture_key;
+            assert_eq!(old.motion_ui.view, view);
+            assert_eq!(new.motion_ui.view, view);
+            assert_eq!(old.motion_ui.cv, new.motion_ui.cv);
+            assert_eq!(old.motion_ui.effective, new.motion_ui.effective);
+            let difference = reference
+                .pixels
+                .iter()
+                .zip(&candidate.pixels)
+                .filter(|(a, b)| a != b)
+                .count();
+            eprintln!("[app-painter-60hz] view={view} frame={frame} configured_picture_changed={tick} cpu_ms={:.3} baseline_rgba_differences={difference}",b*1000.);
+            if frame == 0 {
+                eprintln!("[app-painter-fixture] view={view} entry_cpu_ms legacy_aa_current_geometry={:.3} candidate={:.3}; cold entry retained, no Engine/SDL/audio",a*1000.,b*1000.);
+            } else {
+                cpu[0] += a;
+                cpu[1] += b;
+                if tick {
+                    tick_worst = tick_worst.max(b);
+                } else {
+                    control_worst = control_worst.max(b);
+                }
+            }
+            assert_uncached(&mut new, candidate, frame, false);
+        }
+        eprintln!("[app-painter-fixture] view={view} animated_cpu_ms legacy_aa_current_geometry={:.3} candidate={:.3}; 60Hz control/CV snapshots, not display FPS",cpu[0]*250.,cpu[1]*250.);
+        eprintln!(
+            "[app-painter-worst] view={view} configured_refresh_cpu_ms={:.3} control_frame_cpu_ms={:.3}",
+            tick_worst * 1000.,
+            control_worst * 1000.
+        );
+        let mut forced_worst = 0f64;
+        for frame in 5..9 {
+            new.shared
+                .sound
+                .set("rings_structure", 35. + frame as f32)
+                .unwrap();
+            new.shared
+                .sound
+                .set("rings_note", 60. + frame as f32)
+                .unwrap();
+            snapshot(&mut new, frame);
+            let start = crate::draw::tests::cpu_seconds();
+            new.render(candidate);
+            let elapsed = crate::draw::tests::cpu_seconds() - start;
+            forced_worst = forced_worst.max(elapsed);
+            eprintln!(
+                "[app-painter-base-edit] view={view} frame={frame} cpu_ms={:.3}",
+                elapsed * 1000.
+            );
+            assert_uncached(&mut new, candidate, frame, false);
+        }
+        eprintln!("[app-painter-base-edit-worst] view={view} cpu_ms={:.3}; every frame forces immediate schematic/base response",forced_worst*1000.);
+        old.shared.sound.set("rings_structure", 43.).unwrap();
+        old.shared.sound.set("rings_note", 68.).unwrap();
+        eprintln!(
+            "[app-painter-cache] view={view} {}",
+            candidate.aa_cache_report()
+        );
+        for (label, app, p) in [
+            ("baseline", &mut old, &mut *reference),
+            ("candidate", &mut new, &mut *candidate),
+        ] {
+            p.profile = Some(crate::draw::tests::Profile::new());
+            snapshot(app, 9);
+            app.render(p);
+            eprintln!("[app-painter-profile] view={view} raster={label} {}; separate profiled control frame",p.profile.take().unwrap().report());
+        }
+        {
+            let mut native = scene();
+            if view != 3 {
+                native.action(Action::PatchItem(patch_root::Item::MotionView(view)));
+            }
+            let columns = native.strip_view(status::STRIP.2 as usize, true).columns;
+            assert!(columns
+                .iter()
+                .all(|(a, b)| a.is_finite() && b.is_finite() && *a >= 0. && *b <= 1.));
+            native.fixture_strip_columns = Some(columns);
+            let mut fp = Painter::new().unwrap();
+            for frame in 0..3 {
+                snapshot(&mut native, frame);
+                let start = crate::draw::tests::cpu_seconds();
+                native.render(&mut fp);
+                eprintln!("[app-painter-native-format] view={view} frame={frame} cold={} cpu_ms={:.3}; preconstructed bottom-up0..1 footer, same full App/Painter, no Device/Engine",frame==0,(crate::draw::tests::cpu_seconds()-start)*1000.);
+                assert_uncached(&mut native, &mut fp, frame, false);
+                if frame == 0 {
+                    let expected = fp.pixels.clone();
+                    let fixture = native.fixture_strip_columns.take();
+                    snapshot(&mut native, frame);
+                    native.render(&mut fp);
+                    let differences = expected
+                        .iter()
+                        .zip(&fp.pixels)
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert_eq!(
+                        differences, 0,
+                        "native-format and demo footer yield identical full pixels"
+                    );
+                    native.fixture_strip_columns = fixture;
+                }
+            }
+            fp.profile = Some(crate::draw::tests::Profile::new());
+            snapshot(&mut native, 3);
+            native.render(&mut fp);
+            eprintln!("[app-painter-native-profile] view={view} {}; separate profile, preconstructed footer",fp.profile.take().unwrap().report());
+            for (id, value) in [
+                ("rings_brightness", 100.),
+                ("rings_damping", 100.),
+                ("rings_position", 37.),
+            ] {
+                native.shared.sound.set(id, value).unwrap();
+            }
+            native.rack_ui.beads = (0..360).map(|n| (n as f32 * 0.53).sin()).collect();
+            native.rack_ui.beads_revision = native.rack_ui.beads_revision.wrapping_add(1);
+            let mut worst = 0f64;
+            for frame in 12..18 {
+                let base_edit = frame >= 15;
+                if base_edit {
+                    native
+                        .shared
+                        .sound
+                        .set("rings_structure", 40. + frame as f32)
+                        .unwrap();
+                    native
+                        .shared
+                        .sound
+                        .set("rings_position", 37. + (frame - 15) as f32 * 0.25)
+                        .unwrap();
+                    native
+                        .shared
+                        .motion
+                        .set("motion_tides_slope", 30. + (frame - 15) as f32 * 12.)
+                        .unwrap();
+                    native
+                        .shared
+                        .motion
+                        .set("motion_tides_shape", 25. + (frame - 15) as f32 * 15.)
+                        .unwrap();
+                    native
+                        .shared
+                        .motion
+                        .set("motion_marbles_bias", 30. + (frame - 15) as f32 * 15.)
+                        .unwrap();
+                    native
+                        .shared
+                        .sound
+                        .set("rings_model", ((frame - 15) % 3) as f32)
+                        .unwrap();
+                    native
+                        .shared
+                        .motion
+                        .set("motion_marbles_loop", 20. + (frame - 15) as f32 * 25.)
+                        .unwrap();
+                }
+                dense_snapshot(&mut native, frame);
+                let previous = (native.rack_ui.picture.is_some(), native.rack_ui.picture_key);
+                let start = crate::draw::tests::cpu_seconds();
+                native.render(&mut fp);
+                let elapsed = crate::draw::tests::cpu_seconds() - start;
+                worst = worst.max(elapsed);
+                let tick = !previous.0 || previous.1 != native.rack_ui.picture_key;
+                eprintln!("[app-painter-dense] view={view} frame={frame} configured_picture_changed={tick} forced_base_edit={base_edit} cpu_ms={:.3}; e1 brightness100 damping100 position37+ explicit fastCV fixture",elapsed*1000.);
+                assert_uncached(&mut native, &mut fp, frame, true);
+            }
+            eprintln!(
+                "[app-painter-dense-worst] view={view} cpu_ms={:.3}",
+                worst * 1000.
+            );
+            native.shared.sound.set("rings_bypass", 1.).unwrap();
+            dense_snapshot(&mut native, 18);
+            native.render(&mut fp);
+            let stopped = native.rack_ui.picture.unwrap();
+            assert_eq!(stopped.shade, 0.);
+            dense_snapshot(&mut native, 19);
+            native.render(&mut fp);
+            assert_eq!(
+                native.rack_ui.picture.unwrap().values,
+                stopped.values,
+                "Bypass freezes idle schematic despite changing CV"
+            );
+            native.shared.sound.set("rings_bypass", 0.).unwrap();
+            native.shared.sound.set("rings_enabled", 0.).unwrap();
+            native
+                .shared
+                .motion
+                .set("motion_tides_enabled", 0.)
+                .unwrap();
+            native
+                .shared
+                .motion
+                .set("motion_marbles_enabled", 0.)
+                .unwrap();
+            for frame in 20..22 {
+                snapshot(&mut native, frame);
+                let start = crate::draw::tests::cpu_seconds();
+                native.render(&mut fp);
+                eprintln!(
+                    "[app-painter-quiet-off] view={view} frame={frame} cpu_ms={:.3}",
+                    (crate::draw::tests::cpu_seconds() - start) * 1000.
+                );
+                assert_uncached(&mut native, &mut fp, frame, false);
+            }
+            if view == 3 {
+                native.shared.sound.set("rings_enabled", 1.).unwrap();
+                native
+                    .shared
+                    .motion
+                    .set("motion_tides_enabled", 1.)
+                    .unwrap();
+                native
+                    .shared
+                    .motion
+                    .set("motion_marbles_enabled", 1.)
+                    .unwrap();
+                native.action(Action::PatchItem(patch_root::Item::MotionSource(0)));
+                assert_eq!(native.motion_ui.armed, Some(0));
+                for frame in 22..24 {
+                    dense_snapshot(&mut native, frame);
+                    let start = crate::draw::tests::cpu_seconds();
+                    native.render(&mut fp);
+                    eprintln!(
+                        "[app-painter-armed] view={view} frame={frame} cpu_ms={:.3}",
+                        (crate::draw::tests::cpu_seconds() - start) * 1000.
+                    );
+                    assert_uncached(&mut native, &mut fp, frame, true);
+                }
+            }
+        }
+    }
+    if new.motion_ui.view != 3 {
+        new.action(Action::PatchItem(patch_root::Item::MotionView(3)));
+    }
+    new.action(Action::PatchItem(patch_root::Item::MotionView(0)));
+    new.set_page_focus(patch_root::Item::Setting(
+        new.setting_index("rings_structure"),
+    ));
+    new.patch_ui.on_strip = false;
+    let initial = new.get("rings_structure");
+    let event = |action, value| crate::device::native::PanelEvent {
+        action,
+        value,
+        text: None,
+    };
+    assert!(new.patch_event(&event(7, 0)));
+    new.render(candidate);
+    assert!(new.patch_event(&event(5, 1)));
+    new.render(candidate);
+    assert_ne!(new.get("rings_structure"), initial);
+    assert!(new.patch_event(&event(14, 0)));
+    new.render(candidate);
+    assert_eq!(new.get("rings_structure"), initial);
+    assert!(new.patch_event(&event(7, 0)));
+    assert!(new.patch_event(&event(5, 1)));
+    let kept = new.get("rings_structure");
+    assert!(new.patch_event(&event(7, 0)));
+    new.render(candidate);
+    assert_eq!(new.get("rings_structure"), kept);
+    for _ in 0..new.page_return.len() + 2 {
+        if !new.in_patch_root() {
+            break;
+        }
+        new.patch_event(&event(14, 0));
+        new.render(candidate);
+    }
+    assert!(
+        !new.in_patch_root(),
+        "warm page edit/keep/cancel returns through Escape"
+    );
+    eprintln!("[app-painter-navigation] warm page Select/turn/Escape restore, Select keep and return passed");
+    new.open_patch_page(patch_root::RESONATOR, None);
+    new.render(candidate); // Prepare the face before its isolated geometry probe.
+    new.diagnose_strings(candidate);
+    reference.reference_aa = false;
+}
+
+#[cfg(test)]
+mod retained_first_tests {
+    use super::*;
+    #[test]
+    fn retained_native_frames_match_immediate_and_report_cpu() {
+        let mut app = App::new();
+        assert!(app.device.is_none());
+        assert!(app.motion_ui.preview.is_none());
+        app.panel_mode = true;
+        app.appearance.theme = Theme::Dark;
+        app.appearance.brightness = 50;
+        app.enabled = [true, false, false, false];
+        app.volumes = [100.; 4];
+        let waves: [Vec<(f32, f32)>; 4] = std::array::from_fn(|part| {
+            (0..544)
+                .map(|x| {
+                    let t = x as f32 / 543.;
+                    let amp = (t * 19. + part as f32).sin().abs() * (0.2 + part as f32 * 0.04);
+                    (0.5 - amp, 0.5 + amp * 0.8)
+                })
+                .collect()
+        });
+        app.fixture_strip_columns = Some(components::strip_columns(
+            &waves[0],
+            status::STRIP.2 as usize,
+        ));
+        app.fixture_waves = Some(waves);
+        app.shared.sound.set("rings_enabled", 1.).unwrap();
+        app.shared.motion.set("motion_tides_enabled", 1.).unwrap();
+        app.shared.motion.set("motion_marbles_enabled", 1.).unwrap();
+        for (source, target, depth) in [(0, 1, 20.), (5, 2, 15.), (4, 4, 20.)] {
+            app.shared.motion.set_depth(target, source, depth).unwrap();
+        }
+        let mut p = Painter::new().unwrap();
+        let mut q = Painter::new().unwrap();
+        q.bypass_aa_cache = true;
+        let mut texture = vec![0u8; 800 * 480 * 4];
+        let mut upload_scratch = Vec::new();
+        for view in ["Main", "Parts", "Sound", "Rack"] {
+            match view {
+                "Main" => app.action(Action::Nav(0)),
+                "Parts" => app.action(Action::OpenMenu(4, perf_root::PARTS)),
+                _ => {
+                    app.open_patch_page(patch_root::RESONATOR, None);
+                    app.motion_ui.view = if view == "Sound" { 0 } else { 3 };
+                }
+            }
+            for frame in 0..7 {
+                let t = if frame <= 2 { 0. } else { frame as f32 / 60. };
+                app.demo_clock = Some(t);
+                app.motion_ui.cv =
+                    std::array::from_fn(|n| (t * (19. + n as f32 * 3.) + n as f32).sin());
+                app.fixture_scan = Some([0.4 + t * 0.2, 0.2, 0.6, 0.8]);
+                let count = if frame >= 5 {
+                    64 + frame * 8
+                } else if frame <= 2 {
+                    8
+                } else {
+                    8 + frame % 2
+                };
+                app.fixture_grains = Some(
+                    (0..count)
+                        .map(|n| {
+                            (
+                                (n as f32 * 0.071 + t).fract(),
+                                (n as f32 * 0.037 + t * 0.5).fract(),
+                            )
+                        })
+                        .collect(),
+                );
+                if view == "Parts" && frame >= 3 {
+                    app.volumes[1] = 100. - frame as f32;
+                }
+                if matches!(view, "Sound" | "Rack") && frame >= 3 {
+                    let i = app.setting_index("rings_structure");
+                    app.set(i, 35. + frame as f32);
+                }
+                app.rack_ui.beads_at = Some(Instant::now());
+                let start = crate::draw::tests::cpu_seconds();
+                app.render(&mut p);
+                let cost = (crate::draw::tests::cpu_seconds() - start) * 1000.;
+                let (regions, pixels, commands) = p.retained_stats();
+                if frame == 2 {
+                    assert_eq!(regions, 0, "unchanged {view} frame must not repaint");
+                    assert!(
+                        p.pending_upload().is_none(),
+                        "unchanged {view} frame must not upload"
+                    );
+                }
+                app.rack_ui.beads_at = Some(Instant::now());
+                let start = crate::draw::tests::cpu_seconds();
+                app.render(&mut q);
+                let reference_ms = (crate::draw::tests::cpu_seconds() - start) * 1000.;
+                if p.pixels != q.pixels {
+                    p.png(std::path::Path::new(
+                        "/tmp/gr1-rack/retained-native-actual.png",
+                    ))
+                    .unwrap();
+                    q.png(std::path::Path::new(
+                        "/tmp/gr1-rack/retained-native-expected.png",
+                    ))
+                    .unwrap();
+                    let mut bounds = (800, 480, 0, 0);
+                    let mut count = 0;
+                    for (i, (a, b)) in p
+                        .pixels
+                        .chunks_exact(4)
+                        .zip(q.pixels.chunks_exact(4))
+                        .enumerate()
+                    {
+                        if a != b {
+                            count += 1;
+                            let x = i % 800;
+                            let y = i / 800;
+                            bounds = (
+                                bounds.0.min(x),
+                                bounds.1.min(y),
+                                bounds.2.max(x),
+                                bounds.3.max(y),
+                            );
+                        }
+                    }
+                    panic!("retained {view} frame{frame}: {count} differing pixels {bounds:?}");
+                }
+                let damage = p.pending_uploads();
+                for &r @ Rect(x, y, w, h) in damage.regions() {
+                    let (data, pitch) = p.upload_data(r, &mut upload_scratch);
+                    assert_eq!(pitch, w as usize * 4);
+                    for row in 0..h as usize {
+                        let start = ((row + y as usize) * 800 + x as usize) * 4;
+                        texture[start..start + pitch]
+                            .copy_from_slice(&data[row * pitch..(row + 1) * pitch]);
+                    }
+                }
+                assert_eq!(
+                    texture, p.pixels,
+                    "independent retained upload reconstruction {view} frame{frame}"
+                );
+                p.uploaded();
+                eprintln!("[retained-native] view={view} frame={frame} cpu_ms={cost:.3} immediate_uncached_ms={reference_ms:.3} regions={regions} repainted_pixels={pixels} commands={commands} upload={damage:?}; fixed native-format stencils/grains/CV,noDevice/SDL/Engine/audio,notdisplayFPS");
+            }
+        }
     }
 }

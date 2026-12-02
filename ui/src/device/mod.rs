@@ -3,16 +3,24 @@ pub mod bindings;
 mod comparison;
 pub mod copy;
 pub mod display;
+pub mod firmware;
+pub mod grains;
+mod gui_pipe;
 pub mod layout;
 pub mod lfo;
 pub mod listing;
 mod macros;
+mod midi;
 pub mod native;
 mod nes_audio;
+#[cfg(test)]
+pub(crate) use nes_audio::render_fixture;
 mod panel;
 pub mod storage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+mod uart;
+pub mod view;
 
 use abi::{Ipc, Multi};
 use native::{Engine, PanelEvent};
@@ -24,6 +32,437 @@ use std::{
 use storage::{Document, Performance, Result};
 
 pub type CaptureTarget = (usize, usize, usize, usize, String);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartEdit {
+    Enable(usize),
+    Disable(usize),
+    Focus(usize),
+}
+/// One GUI notification the engine owes after a part edit this host asked
+/// for: its event id, its value (None: any), and whether it may be absent.
+/// Readback still runs for these events; only navigation skips them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EchoStep {
+    pub action: u8,
+    pub value: Option<u8>,
+    pub optional: bool,
+}
+const SET_MULTIDISPLAY: u8 = abi::ACTION_SET_MULTIDISPLAY as u8;
+const SET_PRESET: u8 = abi::ACTION_SET_PRESET as u8;
+const MAIN: u8 = 6;
+/// The notifications the applied edits produce, in order, starting from the
+/// native multi `start` (part edits keep its patch slots). From the pinned
+/// libgr.so.1.0.1, read statically and never run here:
+/// - synth_enable_part(p) sends SET_MULTIDISPLAY when one part was on, then
+///   SET_PRESET with p's patch slot (ipc_get_patchnum), no MAIN before it;
+/// - synth_disable_part(p) focuses the lowest-numbered part still on, sends
+///   SET_MULTIDISPLAY when only one remains, then SET_PRESET with that
+///   part's patch slot, no MAIN before it;
+/// - gr_focus_part(f) sends MAIN, then SET_PRESET with f's patch slot
+///   (update_preset_to_uis), exactly as the player's preset button does.
+/// All three send only while the library's display flag is set, as it was
+/// in the recorded trace. A focus tail equals a preset press of the focused
+/// part's slot, so only that exact press can be taken for it, and only
+/// before the engine's own; the engine's tail then navigates instead.
+pub fn part_echo(edits: &[PartEdit], start: &Multi) -> Vec<EchoStep> {
+    let slot = |p: usize| Some(start.patchnums[p] as u8);
+    let mut on = start.partenables.map(|v| v == 1);
+    let owe = |action, value, optional| EchoStep {
+        action,
+        value,
+        optional,
+    };
+    let mut steps = vec![];
+    for edit in edits {
+        match *edit {
+            PartEdit::Enable(p) => {
+                on[p] = true;
+                steps.push(owe(SET_MULTIDISPLAY, None, true));
+                steps.push(owe(SET_PRESET, slot(p), false));
+            }
+            PartEdit::Disable(p) => {
+                // Native refuses to disable the last part, so one remains.
+                on[p] = false;
+                let focused = (0..4).find(|q| on[*q]).unwrap_or(p);
+                steps.push(owe(SET_MULTIDISPLAY, None, true));
+                steps.push(owe(SET_PRESET, slot(focused), false));
+            }
+            PartEdit::Focus(f) => {
+                steps.push(owe(MAIN, Some(0), false));
+                steps.push(owe(SET_PRESET, slot(f), false));
+            }
+        }
+    }
+    steps
+}
+/// Consume one event against the owed notifications: true when it is the
+/// next one owed (skip its navigation). Only the kinds an echo is made of
+/// (MAIN, SET_PRESET, SET_MULTIDISPLAY) are compared: WIN_NOTIFY, encoder
+/// turns and pushes, menu buttons and other notifications are handled as
+/// usual and leave the expectation in place. One of those kinds that is not
+/// the next owed ends the expectation and is handled as the player's input.
+/// The engine sends these while visual feedback is on, which the host turns
+/// off only around its own preset visits (performance load, save and
+/// initialize, copy between presets, patch load and revert), never around a
+/// part edit.
+pub fn consume_echo(steps: &mut Vec<EchoStep>, action: u8, value: u8) -> bool {
+    if steps.is_empty() || ![MAIN, SET_PRESET, SET_MULTIDISPLAY].contains(&action) {
+        return false;
+    }
+    while let Some(step) = steps.first().copied() {
+        if step.action == action && step.value.is_none_or(|v| v == value) {
+            steps.remove(0);
+            return true;
+        }
+        if step.optional {
+            steps.remove(0);
+        } else {
+            break;
+        }
+    }
+    steps.clear();
+    false
+}
+/// What full apply's gr_multitimbral_ipc2engine (0xfdc8) sends for the
+/// multi already written to IPC: for each part on, in order,
+/// synth_enable_part's SET_MULTIDISPLAY (one part on) and SET_PRESET with its
+/// slot; parts off are refused before any notification. Each enable focuses
+/// its part, writing IPC's focus (synth_focus_part 0x19240), and the walk
+/// reloads that field (0xffc8) for its closing gr_focus_part: MAIN and the
+/// slot of the last part on, not the requested focus. Device::multi then
+/// restores the requested focus with synth_focus_part, which sends nothing.
+/// The part a multi walk leaves focused is its last part on; the multi's
+/// stored focus is the one to restore, when that part is on.
+fn walk_focus(multi: &Multi) -> Option<i32> {
+    let focus = usize::try_from(multi.stencilnr_in_focus)
+        .ok()
+        .filter(|f| *f < 4)?;
+    (multi.partenables[focus] != 0).then_some(focus as i32)
+}
+fn full_apply_echo(multi: &Multi) -> Vec<EchoStep> {
+    let mut calls: Vec<PartEdit> = (0..4)
+        .filter(|p| multi.partenables[*p] != 0)
+        .map(PartEdit::Enable)
+        .collect();
+    if let Some(&PartEdit::Enable(last)) = calls.last() {
+        calls.push(PartEdit::Focus(last));
+    }
+    part_echo(&calls, multi)
+}
+/// A CV amount is also its matrix entry [CV row][cvNdest]: set_cv1amt
+/// @0x26b10 writes both, and gr_ipc2patch then applies IPC's matrix with
+/// gr_update_modmatrix @0x1e088, which copies only nonzero entries. A stale
+/// entry in the snapshot therefore won over a new amount of 0 ("+2" kept
+/// after cancel). Keep IPC's entry equal to the amount.
+fn link_cv_route(p: &mut Ipc, id: &str) {
+    let (row, dest, amount) = match id {
+        "cv1_amount" => (2, p.cv1dest, p.cv1amt),
+        "cv2_amount" => (3, p.cv2dest, p.cv2amt),
+        _ => return,
+    };
+    if let Ok(dest) = usize::try_from(dest) {
+        if dest < 11 {
+            p.mod_matrix[row * 11 + dest] = amount;
+        }
+    }
+}
+/// The Parts On/Off request for `part`. Turning off the focused part moves
+/// focus to the lowest-numbered part still on, which is the part the native
+/// synth_disable_part focuses (stock behaviour). The request then keeps focus
+/// on a part that is on and takes the narrow part-edit path.
+pub fn toggle_part(m: &mut Multi, part: usize) {
+    let on = m.partenables[part] == 0;
+    m.partenables[part] = i32::from(on);
+    if !on && m.stencilnr_in_focus == part as i32 {
+        if let Some(remaining) = (0..4).find(|q| m.partenables[*q] == 1) {
+            m.stencilnr_in_focus = remaining as i32;
+        }
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+struct PartChanges {
+    additions: [bool; 4],
+    removals: [bool; 4],
+    focus: usize,
+}
+// Performance::validate runs first, including uniqueness of every desired
+// enabled preset (also when two previously-Off parts are enabled together).
+fn part_changes(before: &Multi, desired: &Multi) -> Option<PartChanges> {
+    let focus = usize::try_from(desired.stencilnr_in_focus).ok()?;
+    if before.name != desired.name
+        || before.patchnums != desired.patchnums
+        || before.part_volumes.map(f32::to_bits) != desired.part_volumes.map(f32::to_bits)
+        || before
+            .partenables
+            .iter()
+            .chain(&desired.partenables)
+            .any(|v| !matches!(v, 0 | 1))
+        || !before.partenables.contains(&1)
+        || !desired.partenables.contains(&1)
+        || focus >= 4
+        || desired.partenables[focus] != 1
+    {
+        return None;
+    }
+    let additions =
+        std::array::from_fn(|p| before.partenables[p] == 0 && desired.partenables[p] == 1);
+    // Native enable rejects an already-active copy of this preset, including
+    // a part that would be removed later. Keep full apply for those handoffs.
+    if (0..4).any(|p| {
+        additions[p]
+            && (0..4).any(|other| {
+                other != p
+                    && before.partenables[other] == 1
+                    && before.patchnums[other] == desired.patchnums[p]
+            })
+    }) {
+        return None;
+    }
+    Some(PartChanges {
+        additions,
+        removals: std::array::from_fn(|p| {
+            before.partenables[p] == 1 && desired.partenables[p] == 0
+        }),
+        focus,
+    })
+}
+fn apply_part_changes(
+    changes: &PartChanges,
+    mut call: impl FnMut(PartEdit) -> Result<()>,
+) -> Result<()> {
+    for p in 0..4 {
+        if changes.additions[p] {
+            call(PartEdit::Enable(p))?;
+        }
+    }
+    for p in 0..4 {
+        if changes.removals[p] {
+            call(PartEdit::Disable(p))?;
+        }
+    }
+    call(PartEdit::Focus(changes.focus))
+}
+/// Run the changes, recording each native call that succeeded (focus has no
+/// status), so a refused or partial change owes only what ran.
+fn apply_recorded(
+    changes: &PartChanges,
+    mut call: impl FnMut(PartEdit) -> Result<()>,
+) -> (Vec<PartEdit>, Result<()>) {
+    let mut applied = vec![];
+    let result = apply_part_changes(changes, |edit| {
+        call(edit)?;
+        applied.push(edit);
+        Ok(())
+    });
+    (applied, result)
+}
+#[cfg(test)]
+mod echo_tests {
+    use super::*;
+    /// A native multi with these patch slots and enabled parts.
+    fn multi(patchnums: [i32; 4], partenables: [i32; 4]) -> Multi {
+        Multi {
+            patchnums,
+            partenables,
+            ..Multi::default()
+        }
+    }
+    /// Panel events as (action, value), WIN_NOTIFY included.
+    fn feed(steps: &mut Vec<EchoStep>, events: &[(u8, u8)]) -> Vec<bool> {
+        events
+            .iter()
+            .map(|(a, v)| consume_echo(steps, *a, *v))
+            .collect()
+    }
+    const IDENTITY: [i32; 4] = [0, 1, 2, 3];
+    #[test]
+    fn enabling_parts_owes_the_recorded_native_sequences_across_batches() {
+        // Part 2 (index 1), focus 0: b5118 of the 2026-11-24 native audit,
+        // where the multi's slots were the identity [0, 1, 2, 3].
+        let start = multi(IDENTITY, [1, 0, 0, 0]);
+        let mut owed = part_echo(&[PartEdit::Enable(1), PartEdit::Focus(0)], &start);
+        // A WIN_NOTIFY-only batch first: the notifications arrive later.
+        assert_eq!(feed(&mut owed, &[(9, 0), (9, 0)]), [false, false]);
+        assert_eq!(
+            feed(&mut owed, &[(25, 2), (10, 1), (6, 0), (10, 0), (9, 0)]),
+            [true, true, true, true, false]
+        );
+        assert!(owed.is_empty(), "completed");
+        // Parts 3 and 4: no SET_MULTIDISPLAY (b5874, b6635), split batches.
+        let start = multi(IDENTITY, [1, 1, 0, 0]);
+        for part in [2, 3] {
+            let mut owed = part_echo(&[PartEdit::Enable(part), PartEdit::Focus(0)], &start);
+            assert_eq!(feed(&mut owed, &[(10, part as u8)]), [true]);
+            assert_eq!(
+                feed(&mut owed, &[(9, 0), (6, 0), (10, 0)]),
+                [false, true, true]
+            );
+            assert!(owed.is_empty());
+        }
+    }
+    #[test]
+    fn set_preset_carries_patch_slots_not_part_numbers() {
+        // Parts hold slots 5, 9, 2 and 7; focus stays on part 3 (slot 2).
+        let mut start = multi([5, 9, 2, 7], [0, 0, 1, 0]);
+        start.stencilnr_in_focus = 2;
+        // Enabling part 2 owes its slot 9, then the restored focus slot 2.
+        let owed = part_echo(&[PartEdit::Enable(1), PartEdit::Focus(2)], &start);
+        let mut taken = owed.clone();
+        assert_eq!(
+            feed(&mut taken, &[(25, 2), (10, 9), (9, 0), (6, 0), (10, 2)]),
+            [true, true, false, true, true]
+        );
+        assert!(taken.is_empty());
+        // The part number in place of the slot is not this echo.
+        let mut taken = owed.clone();
+        assert_eq!(feed(&mut taken, &[(10, 1)]), [false]);
+        assert!(taken.is_empty());
+        // Nor is a refocus onto the part index (2) when its slot differs:
+        // the tail's SET_PRESET must name the focused part's slot.
+        let mut start = multi([5, 9, 4, 7], [0, 0, 1, 0]);
+        start.stencilnr_in_focus = 2;
+        let mut taken = part_echo(&[PartEdit::Enable(1), PartEdit::Focus(2)], &start);
+        assert_eq!(
+            feed(&mut taken, &[(10, 9), (6, 0), (10, 2)]),
+            [true, true, false]
+        );
+        assert!(taken.is_empty());
+    }
+    #[test]
+    fn disabling_owes_the_slot_of_the_lowest_part_still_on() {
+        // Parts 1, 2 and 4 on (slots 5, 9, 7); focus on part 4.
+        let start = multi([5, 9, 2, 7], [1, 1, 0, 1]);
+        // Disabling part 1 refocuses part 2 natively (slot 9), then host
+        // focus returns to part 4 (slot 7).
+        let mut owed = part_echo(&[PartEdit::Disable(0), PartEdit::Focus(3)], &start);
+        assert_eq!(
+            feed(&mut owed, &[(10, 9), (9, 0), (6, 0), (10, 7)]),
+            [true, false, true, true]
+        );
+        assert!(owed.is_empty());
+        // Down to one part: SET_MULTIDISPLAY comes first, slot 5 of part 1.
+        let start = multi([5, 9, 2, 7], [1, 0, 0, 1]);
+        let mut owed = part_echo(&[PartEdit::Disable(3), PartEdit::Focus(0)], &start);
+        assert_eq!(
+            feed(&mut owed, &[(25, 0), (10, 5), (6, 0), (10, 5)]),
+            [true, true, true, true]
+        );
+        // Two removals: the first refocuses the second until it goes too.
+        let start = multi([5, 9, 2, 7], [1, 1, 1, 0]);
+        let mut owed = part_echo(
+            &[
+                PartEdit::Disable(0),
+                PartEdit::Disable(1),
+                PartEdit::Focus(2),
+            ],
+            &start,
+        );
+        assert_eq!(
+            feed(&mut owed, &[(10, 9), (25, 0), (10, 2), (6, 0), (10, 2)]),
+            [true, true, true, true, true]
+        );
+        assert!(owed.is_empty());
+    }
+    #[test]
+    fn focusing_a_part_owes_main_and_its_slot() {
+        // Parts 1 and 3 on (slots 5 and 2); the host focuses part 3.
+        let start = multi([5, 9, 2, 7], [1, 0, 1, 0]);
+        let owed = || part_echo(&[PartEdit::Focus(2)], &start);
+        let mut taken = owed();
+        assert_eq!(
+            feed(&mut taken, &[(9, 0), (6, 0), (9, 0), (10, 2)]),
+            [false, true, false, true]
+        );
+        assert!(taken.is_empty());
+        // The part index (3) or another slot is the player's preset press.
+        for other in [3, 5, 9] {
+            let mut taken = owed();
+            assert_eq!(feed(&mut taken, &[(6, 0), (10, other)]), [true, false]);
+            assert!(taken.is_empty());
+        }
+        // The one shared shape: a press of slot 2 itself before the engine's
+        // report is taken for it, and the engine's report then navigates.
+        let mut taken = owed();
+        assert_eq!(
+            feed(&mut taken, &[(6, 0), (10, 2), (6, 0), (10, 2)]),
+            [true, true, false, false]
+        );
+    }
+    #[test]
+    fn a_physical_preset_press_is_never_taken_for_the_echo() {
+        let start = multi(IDENTITY, [1, 0, 0, 0]);
+        let owed = || part_echo(&[PartEdit::Enable(1), PartEdit::Focus(0)], &start);
+        // The player's preset button (MAIN, SET_PRESET) before the echo.
+        let mut taken = owed();
+        assert_eq!(feed(&mut taken, &[(6, 0), (10, 0)]), [false, false]);
+        assert!(taken.is_empty(), "a mismatch ends the expectation");
+        // After completion, the same press navigates as stock does.
+        let mut taken = owed();
+        feed(&mut taken, &[(25, 2), (10, 1), (6, 0), (10, 0)]);
+        assert_eq!(feed(&mut taken, &[(6, 0), (10, 0)]), [false, false]);
+        // Encoder turns and pushes, menu buttons and other notifications
+        // pass through untouched and leave the expectation in place.
+        let mut taken = owed();
+        assert_eq!(
+            feed(
+                &mut taken,
+                &[(5, 1), (7, 0), (9, 0), (5, 255), (12, 0), (20, 3)]
+            ),
+            [false; 6]
+        );
+        assert_eq!(
+            feed(
+                &mut taken,
+                &[(25, 2), (5, 1), (10, 1), (6, 0), (5, 1), (10, 0)]
+            ),
+            [true, false, true, true, false, true]
+        );
+        assert!(taken.is_empty());
+        // A lone MAIN (send_main_screen_switch) before the head ends it.
+        let mut taken = owed();
+        assert_eq!(feed(&mut taken, &[(6, 0), (10, 1)]), [false, false]);
+        assert!(taken.is_empty());
+        // A SET_PRESET for another slot is not this enable's echo.
+        let mut taken = owed();
+        assert_eq!(feed(&mut taken, &[(10, 3)]), [false]);
+        assert!(taken.is_empty());
+    }
+    #[test]
+    fn refused_and_partial_changes_owe_only_what_ran() {
+        let start = multi([5, 9, 2, 7], [1, 1, 0, 0]);
+        // Nothing ran (the enable was refused): nothing is owed.
+        assert!(part_echo(&[], &start).is_empty());
+        // The enable ran but refocus did not: only its head is owed, so a
+        // following MAIN, SET_PRESET stays the player's press.
+        let mut owed = part_echo(&[PartEdit::Enable(2)], &start);
+        assert_eq!(
+            feed(&mut owed, &[(10, 2), (6, 0), (10, 5)]),
+            [true, false, false]
+        );
+        // The enable ran and the later disable was refused: the enable's head
+        // and nothing more.
+        let mut owed = part_echo(&[PartEdit::Enable(2)], &start);
+        assert_eq!(feed(&mut owed, &[(10, 2), (10, 5)]), [true, false]);
+        // A failed capture or validation runs nothing.
+        assert!(part_echo(&[], &multi([5, 9, 2, 7], [1, 0, 0, 0])).is_empty());
+        // Enable and disable together (a handoff): heads in call order, then
+        // the tail. Part 4 on, part 2 off: part 1 (slot 5) takes native
+        // focus; the host then focuses part 4 (slot 7).
+        let mut owed = part_echo(
+            &[
+                PartEdit::Enable(3),
+                PartEdit::Disable(1),
+                PartEdit::Focus(3),
+            ],
+            &start,
+        );
+        assert_eq!(
+            feed(&mut owed, &[(10, 7), (10, 5), (6, 0), (10, 7)]),
+            [true, true, true, true]
+        );
+        assert!(owed.is_empty());
+    }
+}
 // The real controller and the native-boundary substitute use this ordering:
 // refresh, validate the named target, then load exactly once.
 fn load_capture_with<T>(
@@ -40,6 +479,7 @@ fn load_capture_with<T>(
 }
 pub struct Device {
     engine: Engine,
+    view: view::Revisions,
     comparison: Option<crate::compare::Comparison<comparison::Version>>,
     /// The data layout under the data root, detected once at startup.
     pub layout: layout::Layout,
@@ -48,6 +488,9 @@ pub struct Device {
     pub macros: Vec<crate::macros::Bank>,
     macro_runtime: Vec<crate::macros::Runtime>,
     macro_backups: Vec<crate::macros::Bank>,
+    pub shared: crate::resonator::Shared,
+    /// The shared modules as last loaded or saved, in their saved form.
+    saved_shared: serde_json::Value,
     macro_active: [bool; 32],
     macro_started: std::time::Instant,
     macro_frame_seconds: f64,
@@ -77,6 +520,10 @@ pub struct Device {
     screen: Option<i32>,
     audio_cards: String,
     last_hotplug: std::time::Instant,
+    /// GUI notifications the engine owes for the last `multi`, derived from
+    /// the native calls that actually ran (a refused or partial change owes
+    /// only what ran). Taken by the App when it navigates.
+    pub part_echo: Vec<EchoStep>,
 }
 impl Device {
     pub fn open(library: &Path, root: &Path) -> Result<Self> {
@@ -93,6 +540,7 @@ impl Device {
         let engine = Engine::open(library)?;
         let mut result = Self {
             engine,
+            view: Default::default(),
             comparison: None,
             documents: docs.clone(),
             states: vec![Ipc::default(); 32],
@@ -101,6 +549,8 @@ impl Device {
                 .map(|d| crate::macros::Bank::decode(d.text(crate::macros::KEY)))
                 .collect(),
             macro_runtime: vec![crate::macros::Runtime::default(); 32],
+            shared: Default::default(),
+            saved_shared: serde_json::Value::Null,
             macro_backups: docs
                 .iter()
                 .map(|d| crate::macros::Bank::decode(d.text(crate::macros::KEY)))
@@ -134,6 +584,7 @@ impl Device {
             screen: None,
             audio_cards: fs::read_to_string("/proc/asound/cards").unwrap_or_default(),
             last_hotplug: std::time::Instant::now(),
+            part_echo: vec![],
         };
         result.system.merge(result.performance.document.clone());
         result.send_settings()?;
@@ -152,14 +603,38 @@ impl Device {
     pub fn master_volume(&self) -> f32 {
         self.engine.master_volume() * 100.
     }
+    pub fn view_revisions(&self) -> view::Revisions {
+        self.view
+    }
+    pub fn set_clipboard(&mut self, paths: Vec<PathBuf>) {
+        self.clipboard = paths;
+        self.view.files = self.view.files.wrapping_add(1);
+    }
+    /// The engine's own capture connection (sampler_connected, set when
+    /// arecord_connect_sampler opens an input).
+    pub fn input_connected(&self) -> bool {
+        self.engine.sampler_connected()
+    }
     pub fn scan_live_input(&self) -> bool {
         self.states[self.slot()].sampling_enabled != 0 && self.engine.sampler_connected()
+    }
+    pub fn midi_input(&self) -> &crate::midi::Input {
+        self.engine.midi
     }
     pub fn panel_input(&self) -> &crate::panel::Input {
         self.engine.panel
     }
     pub fn slot(&self) -> usize {
         self.performance.multis[self.performance.current].patchnums[self.part()] as usize
+    }
+    /// Whether the focused part has a level for Play voice `voice` (0..4):
+    /// set_voice_vol @0x23778 changes a part's engine voice only while the
+    /// voice plays (playing_notes), the part responds to Play (patch +0x3cc,
+    /// responds_to_playmode) and the voice map gives it an engine voice.
+    pub fn voice_playing(&self, voice: usize) -> bool {
+        self.engine.voice_playing(voice)
+            && self.states[self.slot()].responds_to_playmode != 0
+            && self.engine.voice_controls(self.part()).1[voice.min(3)].is_some()
     }
     pub fn part(&self) -> usize {
         self.performance.multis[self.performance.current].stencilnr_in_focus as usize
@@ -170,14 +645,13 @@ impl Device {
             return Err("Native engine returned an invalid preset".into());
         }
         let state = self.base_snapshot();
-        if self.states[slot] != state {
-            self.states[slot] = state;
-            let before = self.documents[slot].clone();
-            self.documents[slot].update(&state);
-            if before != self.documents[slot] {
-                self.dirty[slot] = true;
-            }
-        }
+        self.view.capture_patch(
+            slot,
+            &mut self.states[slot],
+            &mut self.documents[slot],
+            &mut self.dirty[slot],
+            state,
+        );
         self.performance.current = state.current_multi_preset.clamp(0, 3) as usize;
         self.performance.multis = state.multi_presets;
         self.performance.validate()?;
@@ -211,7 +685,7 @@ impl Device {
             }
         }
         let slot = self.capture()?;
-        self.tick_macros(false);
+        self.tick_macros(false)?;
         self.playing = self.engine.playing();
         let was_recording = self.recording;
         unsafe {
@@ -273,7 +747,8 @@ impl Device {
         self.macro_runtime[slot].reset();
         let slot = self.capture()?;
         self.dirty[slot] = true;
-        self.tick_macros(true);
+        self.view.patch(slot);
+        self.tick_macros(true)?;
         Ok(())
     }
     pub fn param(&mut self, index: usize, alternate: bool, value: f32) -> Result<()> {
@@ -287,13 +762,44 @@ impl Device {
         }
         self.apply(p)
     }
+    /// Bounded Parts trace only: apply the existing native fader selector and
+    /// its UI mirror without persisting system or performance preferences.
+    pub(crate) fn diagnostic_parts_slider_mode(&mut self, text: &str) -> Result<()> {
+        if std::env::var("GR1_UI_TRACE").as_deref() != Ok("1")
+            || std::env::var("GR1_UI_TRACE_PARTS").as_deref() != Ok("1")
+        {
+            return Err("Transient Parts mode requires the explicit device trace".into());
+        }
+        let mode = storage::number(text)? as i32;
+        if !(0..=2).contains(&mode) {
+            return Err("Invalid native ADSR slider mode".into());
+        }
+        // Pinned 0x1e5ac -> 0x2a030: debug_log then controller+0x1c store.
+        unsafe {
+            (self.engine.api.gr_set_adsr_slider_mode)(mode);
+        }
+        self.system.put("adsr_slider_mode", text);
+        self.view.system = self.view.system.wrapping_add(1);
+        Ok(())
+    }
+
     pub fn setting(&mut self, id: &str, value: f32) -> Result<()> {
+        if crate::motion::supports(id) || crate::resonator::supports(id) {
+            let mut shared = self.shared.clone();
+            if crate::motion::supports(id) {
+                shared.motion.set(id, value)?;
+            } else {
+                shared.sound.set(id, value)?;
+            }
+            return self.set_shared(shared);
+        }
         if !value.is_finite() {
             return Err("Setting must be finite".into());
         }
         if let Some((key, scale)) = bindings::system(id) {
             let old = self.system.clone();
             self.system.put(key, value / scale);
+            self.view.system = self.view.system.wrapping_add(1);
             if let Err(e) = self.send_settings() {
                 self.system = old;
                 return Err(e);
@@ -312,12 +818,15 @@ impl Device {
                 (self.engine.api.gr_init_current_sample)(value, 0);
             }
             self.dirty[self.slot()] = true;
+            self.view.patch(self.slot());
             self.refresh_waveform();
         } else if id == "normalize" {
             self.normalize = value != 0.;
+            self.view.normalize = self.view.normalize.wrapping_add(1);
         } else if id == "samba" {
             self.samba(value != 0.)?;
             self.system.put("samba", value);
+            self.view.system = self.view.system.wrapping_add(1);
         } else if let Some(rest) = id.strip_prefix("voice") {
             self.editable()?;
             let index = rest
@@ -345,6 +854,11 @@ impl Device {
                 }
                 self.voice_pitch[index] = value;
             } else {
+                // Native set_voice_vol only reaches a voice while its note
+                // plays; otherwise the level would silently read back.
+                if !self.voice_playing(index) {
+                    return Err(format!("Voice {} level changes while it plays", index + 1));
+                }
                 unsafe {
                     (self.engine.api.set_voice_vol)(index as i32, value / 100.);
                 }
@@ -355,7 +869,19 @@ impl Device {
         } else if let Some(binding) = bindings::patch(id) {
             let mut p = self.base_snapshot();
             binding.write(&mut p, value);
+            link_cv_route(&mut p, id);
             self.apply(p)?;
+            // gr_ipc2patch never applies these flags and gr_patch2ipc copies
+            // the patch's own value back over IPC; stock uses their setters.
+            let flag = i32::from(value != 0.);
+            unsafe {
+                match id {
+                    "free_scale" => (self.engine.api.gr_set_freescale)(flag),
+                    "mpe_clip" => (self.engine.api.gr_set_mpe_pos_clip_enabled)(flag),
+                    "lfo_delay" => (self.engine.api.gr_set_lfo_delay_enabled)(flag),
+                    _ => {}
+                }
+            }
             if id == "sampling" {
                 unsafe {
                     (self.engine.api.gr_set_sampling_enabled)(i32::from(value != 0.));
@@ -377,6 +903,7 @@ impl Device {
         }
         self.capture()?;
         self.dirty[self.slot()] = true;
+        self.view.patch(self.slot());
         Ok(())
     }
     pub fn scale(&mut self, notes: [bool; 12]) -> Result<()> {
@@ -438,6 +965,12 @@ impl Device {
             self.screen = Some(screen);
         }
     }
+    pub fn is_playing(&self) -> bool {
+        self.engine.playing()
+    }
+    pub fn audio_timing_trace(&self) -> Option<String> {
+        nes_audio::timing_trace()
+    }
     pub fn play(&mut self) {
         unsafe {
             (self.engine.api.phui_actuate_button)(14, 1);
@@ -467,6 +1000,7 @@ impl Device {
             (self.engine.api.gr_enable_rec_to_patch)(i32::from(on));
         }
         self.dirty[self.slot()] = true;
+        self.view.patch(self.slot());
         Ok(())
     }
     pub fn aux(&mut self, on: bool) {
@@ -476,6 +1010,8 @@ impl Device {
         self.engine.aux_record(on);
     }
     pub fn multi(&mut self, f: impl FnOnce(&mut Multi)) -> Result<()> {
+        // Nothing is owed until native calls run below.
+        self.part_echo.clear();
         self.capture()?;
         let current = self.performance.current;
         let before = self.performance.multis[current];
@@ -485,11 +1021,95 @@ impl Device {
             return Err(e);
         }
         let multi = self.performance.multis[current];
+        self.performance.multis[current] = before;
+        if let Some(changes) = part_changes(&before, &multi) {
+            // Leave IPC's old enables intact: these stock operations inspect
+            // the old count/assignments and update the flags themselves.
+            let (applied, result) = apply_recorded(&changes, |edit| {
+                let (status, operation, part) = unsafe {
+                    match edit {
+                        PartEdit::Enable(p) => {
+                            ((self.engine.api.synth_enable_part)(p as i32), "enable", p)
+                        }
+                        PartEdit::Disable(p) => {
+                            ((self.engine.api.synth_disable_part)(p as i32), "disable", p)
+                        }
+                        PartEdit::Focus(p) => {
+                            (self.engine.api.gr_focus_part)(p as i32);
+                            return Ok(());
+                        }
+                    }
+                };
+                if status == 0 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Native engine refused to {operation} part {} (status {status})",
+                        part + 1
+                    ))
+                }
+            });
+            self.part_echo = part_echo(&applied, &before);
+            let captured = self.capture();
+            if let Err(error) = result {
+                return Err(match captured {
+                    Ok(_) => error,
+                    Err(readback) => format!("{error}; readback failed: {readback}"),
+                });
+            }
+            captured?;
+            let actual = self.performance.multis[self.performance.current];
+            if self.performance.current != current
+                || actual != multi
+                || actual.part_volumes.map(f32::to_bits) != multi.part_volumes.map(f32::to_bits)
+            {
+                return Err("Native part change did not reach the requested state".into());
+            }
+            // Full apply backs up the desired IPC before its callbacks. Here
+            // that same state is backed up only after native ops really reach it.
+            unsafe {
+                (self.engine.api.gr_backup_mt_preset)(current as i32);
+            }
+            return Ok(());
+        }
         self.engine
             .edit_global(|p| p.multi_presets[current] = multi);
         unsafe {
             (self.engine.api.gr_multitimbral_ipc2engine)();
+            // Enabling each part focuses it and overwrites IPC's requested focus.
+            // Reassert the validated request after that synchronous native walk.
+            (self.engine.api.synth_focus_part)(multi.stencilnr_in_focus);
         }
+        // synth_focus_part sends nothing; the walk's notifications are owed.
+        self.part_echo = full_apply_echo(&multi);
+        self.capture()?;
+        Ok(())
+    }
+    pub fn part_volume(&mut self, part: usize, volume: f32) -> Result<()> {
+        if part >= 4 {
+            return Err("Invalid part".into());
+        }
+        self.edit_part_volumes(|volumes| volumes[part] = volume)
+    }
+    pub fn part_volumes(&mut self, volumes: [f32; 4]) -> Result<()> {
+        self.edit_part_volumes(|current| *current = volumes)
+    }
+    fn edit_part_volumes(&mut self, edit: impl FnOnce(&mut [f32; 4])) -> Result<()> {
+        self.capture()?;
+        let current = self.performance.current;
+        let mut volumes = self.performance.multis[current].part_volumes;
+        edit(&mut volumes);
+        if volumes
+            .iter()
+            .any(|v| !v.is_finite() || !(0. ..=1.).contains(v))
+        {
+            return Err("Invalid part volume".into());
+        }
+        // Part::postprocess (pinned engine 0x10470..0x104c0) reads these
+        // levels directly each block, including levels retained for Off parts.
+        // Whole-multi apply refocuses the part and emits MAIN/SET_PRESET.
+        self.engine
+            .edit_global(|p| p.multi_presets[current].part_volumes = volumes);
         self.capture()?;
         Ok(())
     }
@@ -501,6 +1121,22 @@ impl Device {
         unsafe {
             (self.engine.api.synth_set_multi_preset)(index as i32);
         }
+        // synth_set_multi_preset @0x18aac restores the multi it leaves from
+        // backup_multi_preset (when mt_preset_backup_valid), sets the index
+        // and tail-calls gr_multitimbral_ipc2engine, which backs up the
+        // chosen multi (gr_backup_mt_preset @0x18a04) before the walk. Each
+        // enable then focuses its part and rewrites the multi's stored focus
+        // (synth_focus_part 0x19240, IPC multi +0x100): the walk ends on the
+        // last part on. Put back the focus the backup kept, as Device::multi
+        // does after full apply (synth_focus_part sends nothing), and owe
+        // the walk's notifications for the multi it walked.
+        let walked = self.engine.walked_multi();
+        if let Some(focus) = walk_focus(&walked) {
+            unsafe {
+                (self.engine.api.synth_focus_part)(focus);
+            }
+        }
+        self.part_echo = full_apply_echo(&walked);
         self.capture()?;
         Ok(())
     }
@@ -552,6 +1188,7 @@ impl Device {
         self.documents[slot].put("name", preset.to_string_lossy());
         self.documents[slot].put("samplesize", loaded as f32 / 44100.);
         self.dirty[slot] = true;
+        self.view.patch(slot);
         self.capture()?;
         self.refresh_waveform();
         Ok(())
@@ -585,9 +1222,22 @@ impl Device {
         let path = storage::patch_file(path)?;
         let doc = Document::patch(&path)?;
         let sample = resolve_sample(&path, &doc)?;
-        self.install_patch(slot, &doc, &sample)?;
+        // install_patch re-selects the focused preset with gr_set_preset,
+        // whose parts_set_preset reports MAIN and SET_PRESET while visual
+        // feedback is on (0x1a0ec): Revert and Load then left Presets for
+        // Main. Re-selecting is how the host installs, not the player's
+        // navigation; keep it silent as install_performance does.
+        unsafe {
+            (self.engine.api.gr_visual_updates_off)();
+        }
+        let installed = self.install_patch(slot, &doc, &sample);
+        unsafe {
+            (self.engine.api.gr_visual_updates_on)();
+        }
+        installed?;
         self.documents[slot] = doc;
         self.dirty[slot] = true;
+        self.view.patch(slot);
         self.capture()?;
         self.refresh_waveform();
         Ok(())
@@ -614,6 +1264,7 @@ impl Device {
         self.macro_runtime[slot].reset();
         self.macros[slot] = crate::macros::Bank::decode(doc.text(crate::macros::KEY));
         self.states[slot] = self.base_snapshot();
+        self.view.patch(slot);
         unsafe {
             (self.engine.api.gr_backup_patch)(slot as i32);
             self.macro_backups[slot] = self.macros[slot].clone();
@@ -627,6 +1278,14 @@ impl Device {
         Ok(loaded)
     }
     fn install_performance(&mut self, docs: Vec<Document>) -> Result<()> {
+        let text = self.performance.document.text(crate::resonator::SHARED_KEY);
+        let value = if text.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_str(text).map_err(|e| format!("Invalid shared Resonator: {e}"))?
+        };
+        let legacy = crate::macros::Bank::decode(docs[self.slot()].text(crate::macros::KEY));
+        let shared = crate::resonator::Shared::recall(&value, &legacy)?;
         let root = self.performance_source.clone();
         let mut loaded_frames = [0; 32];
         unsafe {
@@ -644,15 +1303,13 @@ impl Device {
         // Failed loads remain muted and return the failing file; never claim success.
         result?;
         self.documents = docs;
-        let multis = self.performance.multis;
-        let current = self.performance.current as i32;
-        self.engine.edit_global(|p| {
-            p.multi_presets = multis;
-            p.current_multi_preset = current;
-        });
-        unsafe {
-            (self.engine.api.gr_multitimbral_ipc2engine)();
-        }
+        self.engine.midi.configure(&shared.midi);
+        self.shared = shared;
+        self.view.shared = self.view.shared.wrapping_add(1);
+        self.performance
+            .document
+            .put(crate::resonator::SHARED_KEY, self.shared.encode());
+        self.restore_multi();
         // Check after every preset has been visited and the active multi has
         // been recalled: checking immediately after load misses sample rollback.
         for (slot, expected) in loaded_frames.iter().enumerate() {
@@ -673,8 +1330,15 @@ impl Device {
         }
         self.capture()?;
         self.dirty = [false; 32];
+        self.saved_shared = self.shared.encode();
+        self.view.all_patches();
         self.last_slot = usize::MAX;
         Ok(())
+    }
+    /// Modules, routing or FX differ from what was loaded or saved, compared
+    /// in the saved form so values that do not persist never count.
+    pub fn shared_edited(&self) -> bool {
+        self.shared.encode() != self.saved_shared
     }
     pub fn load_performance(&mut self, index: usize) -> Result<()> {
         let path = self
@@ -685,6 +1349,7 @@ impl Device {
         self.load_performance_path(&path)?;
         self.performance_slot = index;
         self.system.put("current_performance", index);
+        self.view.system = self.view.system.wrapping_add(1);
         self.system.save(&self.layout.system_settings(), "system")
     }
     pub fn load_performance_path(&mut self, path: &Path) -> Result<()> {
@@ -697,6 +1362,7 @@ impl Device {
         self.performance = perf;
         self.performance_source = path.into();
         self.system.merge(self.performance.document.clone());
+        self.view.system = self.view.system.wrapping_add(1);
         self.send_settings()?;
         self.install_performance(docs)
     }
@@ -732,6 +1398,7 @@ impl Device {
                 (self.engine.api.gr_set_preset)(i as i32);
                 let state = self.base_snapshot();
                 self.states[i] = state;
+                self.view.patch(i);
                 self.documents[i].update(&state);
             }
         }
@@ -745,13 +1412,16 @@ impl Device {
     }
     fn restore_multi(&mut self) {
         let multis = self.performance.multis;
-        let current = self.performance.current as i32;
+        let current = self.performance.current;
         self.engine.edit_global(|p| {
             p.multi_presets = multis;
-            p.current_multi_preset = current;
+            p.current_multi_preset = current as i32;
         });
         unsafe {
             (self.engine.api.gr_multitimbral_ipc2engine)();
+            // The walk leaves focus on the last part on (each enable rewrites
+            // IPC focus); restore the saved focus, as Device::multi does.
+            (self.engine.api.synth_focus_part)(multis[current].stencilnr_in_focus);
         }
     }
     pub fn auxiliary_active(&self) -> bool {
@@ -761,37 +1431,20 @@ impl Device {
         self.engine.panel_mode()
     }
     fn write_patch_dir(&mut self, directory: &Path, slot: usize) -> Result<()> {
-        fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-        let mut doc = self.documents[slot].clone();
-        let mut sample = doc.text("sample").to_string();
-        if sample.is_empty() {
-            sample = "empty.wav".into();
-        }
-        storage::file_name(&sample)?;
-        let sample_path = directory.join(&sample);
-        let c = Engine::string(&sample_path)?;
-        let ret = unsafe {
-            if (self.engine.api.gr_get_samplelength)(slot as i32) > 0 {
-                (self.engine.api.gr_save_sample)(c.as_ptr(), slot as i32)
-            } else {
-                (self.engine.api.gr_save_empty_sample)(c.as_ptr())
+        write_patch_files(directory, &self.documents[slot], |sample_path| {
+            let c = Engine::string(sample_path)?;
+            let ret = unsafe {
+                if (self.engine.api.gr_get_samplelength)(slot as i32) > 0 {
+                    (self.engine.api.gr_save_sample)(c.as_ptr(), slot as i32)
+                } else {
+                    (self.engine.api.gr_save_empty_sample)(c.as_ptr())
+                }
+            };
+            if ret != 0 {
+                return Err(format!("Could not save {}", sample_path.display()));
             }
-        };
-        if ret != 0 {
-            return Err(format!("Could not save {}", sample_path.display()));
-        }
-        fs::File::open(&sample_path)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())?;
-        doc.put("sample", sample);
-        doc.put("sample_dirty", "False");
-        let name = if doc.text("name").is_empty() {
-            "empty"
-        } else {
-            doc.text("name")
-        };
-        storage::file_name(name)?;
-        doc.save(&directory.join(format!("{name}.grp")), "gr-1 patch")
+            Ok(())
+        })
     }
     pub fn save_patch(&mut self) -> Result<()> {
         self.editable()?;
@@ -813,13 +1466,14 @@ impl Device {
         }
         replace_directory(&stage, &dest)?;
         self.dirty[slot] = false;
+        self.view.patch(slot);
         self.suspend_macros();
         unsafe {
             (self.engine.api.gr_backup_patch)(slot as i32);
             self.macro_backups[slot] = self.macros[slot].clone();
             (self.engine.api.gr_clear_sample_dirty)();
         }
-        self.tick_macros(true);
+        self.tick_macros(true)?;
         Ok(())
     }
     pub fn save_performance(&mut self, index: usize) -> Result<()> {
@@ -829,28 +1483,16 @@ impl Device {
             .ok_or("Invalid performance slot")?
             .clone();
         self.capture_all()?;
-        let stage = staging(&dest)?;
-        let result: Result<()> = (|| {
-            preserve_extras(&dest, &stage, false)?;
-            for i in 0..32 {
-                let directory = stage.join(format!("{i:03}"));
-                fs::create_dir(&directory).map_err(|e| e.to_string())?;
-                preserve_extras(&dest.join(format!("{i:03}")), &directory, true)?;
-                self.write_patch_dir(&directory, i)?;
-            }
-            self.performance
-                .document()
-                .save(&stage.join("performance.grm"), "performance")
-        })();
-        if let Err(e) = result {
-            let _ = fs::remove_dir_all(&stage);
-            return Err(e);
-        }
-        replace_directory(&stage, &dest)?;
+        save_performance_directory(&dest, &self.performance.clone(), |directory, i| {
+            self.write_patch_dir(directory, i)
+        })?;
         self.performance_slot = index;
         self.performance_source = dest;
         self.dirty = [false; 32];
+        self.saved_shared = self.shared.encode();
+        self.view.all_patches();
         self.system.put("current_performance", index);
+        self.view.system = self.view.system.wrapping_add(1);
         self.system.save(&self.layout.system_settings(), "system")
     }
     /// Write the focused preset's sample as a WAV file in `directory`. An
@@ -919,6 +1561,12 @@ impl Device {
                     self.macro_backups[*slot as usize] = self.macros[*slot as usize].clone();
                 }
             }
+            // As stock save_perf and load_performance visit presets: the
+            // engine's visual feedback is off, so gr_set_monotimbral,
+            // gr_set_preset and the multi walk send no MAIN/SET_PRESET
+            // (each is gated on visual_feedback_enabled) and the panel is
+            // not stepped through other presets. Copy to all ended on Main.
+            (self.engine.api.gr_visual_updates_off)();
             (self.engine.api.gr_all_notes_off)();
             (self.engine.api.gr_mute_sound)();
             (self.engine.api.gr_set_monotimbral)();
@@ -942,6 +1590,7 @@ impl Device {
         }
         self.macro_backups[destination] = self.macros[destination].clone();
         self.states[destination] = self.base_snapshot();
+        self.view.patch(destination);
         self.documents[destination].update(&self.states[destination]);
         self.documents[destination].put(
             "samplesize",
@@ -950,9 +1599,11 @@ impl Device {
         self.performance = perf;
         self.restore_multi();
         unsafe {
+            (self.engine.api.gr_visual_updates_on)();
             (self.engine.api.gr_unmute_sound)();
         }
         self.dirty[destination] = true;
+        self.view.patch(destination);
         self.last_slot = usize::MAX;
         Ok(())
     }
@@ -971,6 +1622,7 @@ impl Device {
         }
         self.refresh_waveform();
         self.dirty[self.slot()] = true;
+        self.view.patch(self.slot());
         Ok(())
     }
     pub fn revert(&mut self) -> Result<()> {
@@ -978,17 +1630,21 @@ impl Device {
         let dir = self.performance_source.join(format!("{slot:03}"));
         self.load_patch(&dir, slot)?;
         self.dirty[slot] = false;
+        self.view.patch(slot);
         Ok(())
     }
     pub fn initialize_performance(&mut self) -> Result<()> {
         self.suspend_macros();
         self.end_comparison();
+        // Read before the engine is muted, so a failure leaves it as it was.
+        let defaults = Document::defaults("patch").ipc()?;
         unsafe {
+            // Silent bulk visit, as in copy_from and stock save_perf.
+            (self.engine.api.gr_visual_updates_off)();
             (self.engine.api.gr_all_notes_off)();
             (self.engine.api.gr_mute_sound)();
             (self.engine.api.gr_set_monotimbral)();
         }
-        let defaults = Document::defaults("patch").ipc()?;
         for i in 0..32 {
             unsafe {
                 (self.engine.api.gr_set_preset)(i);
@@ -999,6 +1655,7 @@ impl Device {
             self.macros[i as usize] = Default::default();
             self.documents[i as usize].put(crate::macros::KEY, self.macros[i as usize].encode());
             self.states[i as usize] = self.base_snapshot();
+            self.view.patch(i as usize);
             self.documents[i as usize].update(&self.states[i as usize]);
             self.documents[i as usize].put("samplesize", 1.);
             unsafe {
@@ -1010,9 +1667,11 @@ impl Device {
         self.performance = Performance::default();
         self.restore_multi();
         unsafe {
+            (self.engine.api.gr_visual_updates_on)();
             (self.engine.api.gr_unmute_sound)();
         }
         self.dirty = [true; 32];
+        self.view.all_patches();
         self.last_slot = usize::MAX;
         Ok(())
     }
@@ -1040,6 +1699,7 @@ impl Device {
     pub fn accept_listing(&mut self, path: PathBuf, names: Vec<String>) {
         self.directory = path;
         self.files = names;
+        self.view.files = self.view.files.wrapping_add(1);
         self.stop_preview();
     }
     pub fn change_directory(&mut self, path: PathBuf) -> Result<()> {
@@ -1047,6 +1707,7 @@ impl Device {
         let files = list_files(&path)?;
         self.directory = path;
         self.files = files;
+        self.view.files = self.view.files.wrapping_add(1);
         self.stop_preview();
         Ok(())
     }
@@ -1186,6 +1847,7 @@ impl Device {
     }
     pub fn reset_settings(&mut self) -> Result<()> {
         self.system = Document::defaults("system");
+        self.view.system = self.view.system.wrapping_add(1);
         self.send_settings()?;
         self.system.save(&self.layout.system_settings(), "system")
     }
@@ -1194,6 +1856,45 @@ impl Device {
             (self.engine.api.gr_mute_sound)();
         }
         command("systemctl", &["poweroff"])
+    }
+    /// The update files at the root of every mounted USB stick, sorted.
+    pub fn update_files(&self) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = (0..4)
+            .filter_map(|n| fs::read_dir(format!("/media/usb/.usb{n}")).ok())
+            .flatten()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("gr1_firmware_") && n.ends_with(".tgz"))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+    /// The installed Phoenix build, from the runtime's SOURCE_REVISION.
+    pub fn installed_revision(&self) -> Option<String> {
+        let exe = std::env::current_exe().ok()?;
+        let text = fs::read_to_string(exe.with_file_name("SOURCE_REVISION")).ok()?;
+        let rev: String = text.trim().chars().take(7).collect();
+        (rev.len() == 7).then_some(rev)
+    }
+    /// Install an update file as the official updater does; restart after.
+    pub fn install_update(&mut self, file: &Path) -> Result<()> {
+        unsafe {
+            (self.engine.api.gr_mute_sound)();
+        }
+        command("mount", &["-o", "rw,remount,noatime", "/"])?;
+        command("mount", &["-o", "rw,remount,noatime", "/boot"])?;
+        firmware::install(file, &firmware::Paths::device())
+    }
+    pub fn restart(&mut self) -> Result<()> {
+        unsafe {
+            (self.engine.api.gr_mute_sound)();
+        }
+        command("systemctl", &["reboot"])
     }
     fn samba(&mut self, on: bool) -> Result<()> {
         if on {
@@ -1223,6 +1924,12 @@ pub fn read_performance(path: &Path) -> Result<(Performance, Vec<Document>)> {
         let doc = Document::patch(&p)?;
         resolve_sample(&p, &doc)?;
         docs.push(doc);
+    }
+    let text = perf.document.text(crate::resonator::SHARED_KEY);
+    if !text.is_empty() {
+        let value =
+            serde_json::from_str(text).map_err(|e| format!("Invalid shared Resonator: {e}"))?;
+        crate::resonator::Shared::recall(&value, &crate::macros::Bank::default())?;
     }
     Ok((perf, docs))
 }
@@ -1254,6 +1961,62 @@ fn list_files(path: &Path) -> Result<Vec<String>> {
     }
     files.sort_by_key(|s| (!s.ends_with('/'), s.to_lowercase()));
     Ok(files)
+}
+// Patch naming, sample synchronization and Document IO have one owner. Tests
+// substitute only the final native sample writer.
+fn write_patch_files(
+    directory: &Path,
+    original: &Document,
+    write_sample: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let mut doc = original.clone();
+    let mut sample = doc.text("sample").to_string();
+    if sample.is_empty() {
+        sample = "empty.wav".into();
+    }
+    storage::file_name(&sample)?;
+    let sample_path = directory.join(&sample);
+    write_sample(&sample_path)?;
+    fs::File::open(&sample_path)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    doc.put("sample", sample);
+    doc.put("sample_dirty", "False");
+    let name = if doc.text("name").is_empty() {
+        "empty"
+    } else {
+        doc.text("name")
+    };
+    storage::file_name(name)?;
+    doc.save(&directory.join(format!("{name}.grp")), "gr-1 patch")
+}
+// Native capture precedes this transaction. The same disk writer is exercised
+// without loading the proprietary engine by the complete-folder fixture.
+fn save_performance_directory(
+    dest: &Path,
+    performance: &Performance,
+    mut write_patch: impl FnMut(&Path, usize) -> Result<()>,
+) -> Result<()> {
+    let stage = staging(dest)?;
+    let result: Result<()> = (|| {
+        preserve_extras(dest, &stage, false)?;
+        for i in 0..32 {
+            let directory = stage.join(format!("{i:03}"));
+            fs::create_dir(&directory).map_err(|e| e.to_string())?;
+            preserve_extras(&dest.join(format!("{i:03}")), &directory, true)?;
+            write_patch(&directory, i)?;
+        }
+        performance
+            .document()
+            .save(&stage.join("performance.grm"), "performance")
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    replace_directory(&stage, dest)?;
+    Ok(())
 }
 fn staging(target: &Path) -> Result<PathBuf> {
     let path = target.with_file_name(format!(

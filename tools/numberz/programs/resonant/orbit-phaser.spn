@@ -1,0 +1,115 @@
+; Original NumberZ DSP, based on standard filter recurrences, no imported example code.
+; Clock 32768 Hz; register arithmetic; normalized 9-bit POT endpoints.
+; Orbit Phaser: four first-order register allpasses per channel, swept together.
+; POT0 triangle rate~.125..2Hz; POT1 depth gives a=.5+/-.375*depth.
+; POT2 wet mix: half mix creates moving notches, full wet is allpass-only.
+; Each stage y=-a*x+z, z'=x+a*y. No feedback around the complete cascade.
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG20
+sof 0.0146484375, 0.0009765625
+sof 0.001953125, 0.0
+rdax REG8, 1.0
+and $3FFFFF
+wrax REG8, 1.0
+sof 1.0, -0.25
+absa
+sof -2.0, 0.5
+sof 1.99993896484375, 0.0
+sof 1.0, -0.5
+mulx REG21
+sof 0.75, 0.5
+wrax REG23, 0.0
+ldax ADCL
+wrax REG24, -1.0
+mulx REG23
+rdax REG0, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG0, 0.0
+ldax REG25
+wrax REG24, -1.0
+mulx REG23
+rdax REG1, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG1, 0.0
+ldax REG25
+wrax REG24, -1.0
+mulx REG23
+rdax REG2, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG2, 0.0
+ldax REG25
+wrax REG24, -1.0
+mulx REG23
+rdax REG3, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG3, 0.0
+ldax REG25
+wrax REG9, 0.0
+ldax ADCR
+wrax REG24, -1.0
+mulx REG23
+rdax REG4, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG4, 0.0
+ldax REG25
+wrax REG24, -1.0
+mulx REG23
+rdax REG5, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG5, 0.0
+ldax REG25
+wrax REG24, -1.0
+mulx REG23
+rdax REG6, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG6, 0.0
+ldax REG25
+wrax REG24, -1.0
+mulx REG23
+rdax REG7, 1.0
+wrax REG25, 1.0
+mulx REG23
+rdax REG24, 1.0
+wrax REG7, 0.0
+ldax REG25
+wrax REG10, 0.0
+ldax ADCL
+mulx REG22
+sof -1.0, 0.0
+rdax ADCL, 1.0
+wrax REG11, 0.0
+ldax REG9
+mulx REG22
+rdax REG11, 1.0
+wrax DACL, 0.0
+ldax ADCR
+mulx REG22
+sof -1.0, 0.0
+rdax ADCR, 1.0
+wrax REG11, 0.0
+ldax REG10
+mulx REG22
+rdax REG11, 1.0
+wrax DACR, 0.0

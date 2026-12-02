@@ -11,21 +11,26 @@ import tarfile
 ROOT = Path(__file__).absolute().parent.parent
 DOWNLOAD_FILES = (
     'gr1-ui', 'gr1-nes-worker', 'lib/fceumm_libretro.so',
-    'nes/fceumm-source.tar.gz', 'nes/bridge.c', 'nes/COPYING',
+    'lib/libgr1-resonator.so', 'lib/RINGS-DSP-LICENSE.txt',
+    'lib/NUMBERZ-LICENSE.txt', 'lib/NUMBERZ-SOURCE.tar.gz',
+    'nes/fceumm-source.tar.gz', 'nes/bridge.c', 'nes/ppu-palette-cache.patch', 'nes/COPYING',
     'lib/libSDL2-2.0.so.0', 'fonts/DejaVuSans.ttf',
     'fonts/DejaVuSans-Bold.ttf', 'fonts/DejaVuSansCondensed.ttf',
     'FONT-LICENSE.txt', 'FONT-LICENSE-DejaVu-2.37.txt', 'SDL-LICENSE.txt',
     'LICENSE', 'COPYRIGHT', 'THIRD-PARTY-NOTICES.md', 'DEPENDENCY-LICENSES.txt',
-    'README.md', '.gitignore', 'SOURCE_REVISION', 'ui/README.md',
-    'ui/Cargo.lock', 'ui/fonts/LICENSE-DejaVu.txt', 'tools/device/requirements.txt',
+    'README.md', 'FEATURES.md', 'RELEASE-NOTES.md', '.gitignore', 'SOURCE_REVISION', 'ui/README.md',
+    'ui/Cargo.lock', 'ui/fonts/LICENSE-DejaVu.txt', 'ui/fonts/LICENSE-JetBrainsMono.txt',
+    'ui/fonts/LICENSE-Barlow.txt', 'ui/fonts/LICENSE-Inter.txt', 'tools/device/requirements.txt',
     'docs/owner-install.md', 'docs/device-build.md',
-    'web/index.html', 'web/app.js', 'web/worker.js',
-    'web/images/main.jpg', 'web/images/sample-record.jpg',
-    'web/images/patch-matrix.jpg', 'web/images/patch-lfo.jpg',
-    'web/images/performance-parts.jpg', 'web/images/single-part.jpg',
+    'web/index.html', 'web/app.js', 'web/worker.js', 'web/gr1-use-original.txt',
+    'web/images/phoenix.gif', 'web/images/main.png',
+    'web/images/main-patch.png', 'web/images/main-macros.png',
+    'web/images/routing.png', 'web/images/dual-resonators.png',
+    'web/images/modules.png', 'web/images/effects.png', 'web/images/skins.png', 'web/images/nes-sound.png',
     'run-device.sh', 'prepare-host.sh', '90-rust-ui.conf', 'stock-service.sh',
     'temporary-trial.sh', 'install-boot.sh', 'recover-stock.sh', 'inspect-device.sh',
-    'tools/ci-bundle.py', 'tools/prepare-download.py', 'tools/prepare-core.py', 'tools/inspect_native.py',
+    'tools/ci-bundle.py', 'tools/prepare-download.py', 'tools/prepare-core.py',
+    'tools/usb-update.py', 'tools/build-website.py', 'tools/inspect_native.py',
     'tools/inspect_firmware.py', 'tools/owner-requirements.txt',
 )
 ENGINE = 'lib/libgr.so.1.0.1'
@@ -110,7 +115,7 @@ def bundle(package, assets, source, cargo_metadata, revision, output):
         if name == 'DEPENDENCY-LICENSES.txt':
             files[name] = (dependency_notices(cargo_metadata), 0o644)
             continue
-        if name in ('gr1-ui', 'gr1-nes-worker', 'lib/libSDL2-2.0.so.0', 'lib/fceumm_libretro.so') or name.startswith('nes/'):
+        if name in ('gr1-ui', 'gr1-nes-worker') or name.startswith(('lib/', 'nes/')):
             path = package / name
         elif name.startswith('fonts/') or name in ('FONT-LICENSE.txt', 'FONT-LICENSE-DejaVu-2.37.txt', 'SDL-LICENSE.txt'):
             path = assets / name

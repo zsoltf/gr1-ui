@@ -3,45 +3,69 @@
 //! recording buffer with its wiper, the input meter, the fields and actions;
 //! the page strip and the status bar with the live strip are the shared ones.
 use super::components;
+use super::rack::*;
 use super::sample_root::{label, Field, Page, METER_FLOOR};
 use super::*;
 
 /// The recording buffer (item 2) and the meter's well (item 3).
-const BUFFER: Rect = Rect(16, 56, 768, 104);
+const BUFFER: Rect = Rect(32, 88, 736, 76);
 /// The meter stops short of the Clip mark so the loudest levels stay visible.
-const METER: Rect = Rect(16, 172, 712, 20);
-const CLIP: Rect = Rect(740, 172, 44, 20);
-/// The Sample page's waveform strip.
-const STRIP: Rect = Rect(16, 56, 768, 80);
-const ROW: i32 = 44;
+const METER: Rect = Rect(80, 190, 600, 16);
+/// The Sample page's waveform strip, in the same top plate as the buffer.
+const STRIP: Rect = Rect(32, 88, 736, 88);
+/// Both pages share one frame: the wave plate on top, the actions plate at
+/// the lower left and the settings plate at the lower right.
+const TOP: Rect = Rect(16, 50, 768, 168);
+const LEFT: Rect = Rect(16, 226, 274, 192);
+const RIGHT: Rect = Rect(298, 226, 486, 192);
+/// The three action tiles in the left plate, the two switch rows beneath
+/// them, the dial row and the settings plate's bottom row.
+const TILE_Y: i32 = 270;
+const TILE: (i32, i32) = (76, 62);
+const ROW: [i32; 2] = [348, 384];
+const DIAL_Y: f32 = 322.;
+const DIAL_X: [f32; 3] = [380., 541., 702.];
+/// Start mode's segments; their label sits at the plate's left edge.
+const SEGMENTS: Rect = Rect(442, 380, 326, 28);
+
+fn tile(n: i32) -> Rect {
+    Rect(32 + n * (TILE.0 + 6), TILE_Y, TILE.0, TILE.1)
+}
+/// A switch row as on the Patch pages: LED, name, value; focus brackets.
+fn row(x: i32, y: i32, w: i32) -> Rect {
+    Rect(x - 6, y - 4, w + 12, 30)
+}
+/// The bracket a page dial draws around itself (rack::knob's geometry).
+fn dial(x: f32, unit: bool) -> Rect {
+    let top = DIAL_Y - DIAL - 38.;
+    let bottom = DIAL_Y + DIAL + if unit { 24. } else { 10. };
+    Rect((x - 54.) as i32, top as i32, 108, (bottom - top) as i32)
+}
 
 /// Where a field sits on its page; pointer hits use the same rectangles.
 pub(super) fn field_rect(page: Page, field: Field) -> Rect {
-    let row = |column: i32, i: i32, top: i32| {
-        Rect(if column == 0 { 16 } else { 408 }, top + i * ROW, 376, ROW)
-    };
     match (page, field) {
-        (Page::Record, Field::Record) => Rect(16, 224, 200, 48),
-        (Page::Record, Field::Clear) => Rect(232, 224, 180, 48),
-        (Page::Record, Field::Save) => Rect(428, 224, 220, 48),
-        (Page::Sample, Field::Save) => Rect(16, 356, 220, 48),
-        (Page::Sample, Field::Copy) => Rect(252, 356, 248, 48),
-        (Page::Sample, Field::Clear) => Rect(516, 356, 180, 48),
-        (Page::Record, Field::Setting(id)) => match id {
-            "rec_level" => row(0, 0, 286),
-            "monitor" => row(0, 1, 286),
-            "sample_size" => row(0, 2, 286),
-            "start_mode" => row(1, 0, 286),
-            "loop_rec" => row(1, 1, 286),
-            _ => row(1, 2, 286),
-        },
-        (Page::Sample, Field::Setting(id)) => match id {
-            "pitch" => row(0, 0, 206),
-            "tuning" => row(0, 1, 206),
-            "normalize" => row(1, 0, 206),
-            "convert" => row(1, 1, 206),
-            _ => row(1, 2, 206),
-        },
+        (Page::Record, Field::Record) => tile(0),
+        (_, Field::Clear) => tile(1),
+        (_, Field::Save) => tile(2),
+        (Page::Sample, Field::Copy) => tile(0),
+        (Page::Record, Field::Setting("sampling")) => row(32, ROW[0], 240),
+        (Page::Record, Field::Setting("loop_rec")) => row(32, ROW[1], 240),
+        (Page::Record, Field::Setting("rec_level")) => dial(DIAL_X[0], true),
+        (Page::Record, Field::Setting("monitor")) => dial(DIAL_X[1], true),
+        (Page::Record, Field::Setting("sample_size")) => dial(DIAL_X[2], true),
+        (Page::Record, Field::Setting("start_mode")) => Rect(
+            SEGMENTS.0 - 3,
+            SEGMENTS.1 - 3,
+            SEGMENTS.2 + 6,
+            SEGMENTS.3 + 6,
+        ),
+        (Page::Sample, Field::Setting("normalize")) => row(32, ROW[0], 240),
+        (Page::Sample, Field::Setting("convert")) => row(32, ROW[1], 240),
+        (Page::Sample, Field::Setting("pitch")) => dial(DIAL_X[0], true),
+        (Page::Sample, Field::Setting("tuning")) => dial(DIAL_X[1], false),
+        (Page::Sample, Field::Setting("preview")) => row(314, ROW[1], 454),
+        (Page::Capture, Field::Capture(n)) => super::capture_ui::button_rect(n),
         _ => Rect(0, 0, 0, 0),
     }
 }
@@ -58,6 +82,13 @@ impl App {
         match self.sample_ui.page {
             Page::Record => self.draw_record_page(p),
             Page::Sample => self.draw_sample_page(p),
+            Page::Capture => {
+                let focus = match (self.sample_ui.strip, self.sample_field()) {
+                    (false, Field::Capture(n)) => Some(n),
+                    _ => None,
+                };
+                self.draw_capture_page(p, focus);
+            }
         }
         // The shared menu status bar: identity, the live strip with the
         // recording wiper, and a moved knob's readout or a notice.
@@ -80,7 +111,9 @@ impl App {
         let tabs: Vec<(Page, Rect)> = Page::ALL.into_iter().zip(boxes).collect();
         self.sample_ui.tabs = tabs;
         // Item 1: the input the engine reported (CARD_NAME).
+        // Capture records the processed mix, not the input.
         let input = match (&self.device, &self.sample_ui.input) {
+            _ if self.sample_ui.page == Page::Capture => None,
             (_, Some(name)) => Some(format!("Input: {name}")),
             (None, None) => Some("Input: demo".into()),
             (Some(_), None) => None,
@@ -97,6 +130,9 @@ impl App {
     }
 
     fn draw_record_page(&mut self, p: &mut Painter) {
+        plate(p, TOP, "Tape", None);
+        plate(p, LEFT, "Transport", None);
+        plate(p, RIGHT, "Recording", None);
         let slot = self.recording.unwrap_or(self.parts[self.part]);
         let length = self.sample_length(slot);
         let position = self.record_fraction();
@@ -177,75 +213,88 @@ impl App {
             let x = BUFFER.0 + (pos.clamp(0., 1.) * (BUFFER.2 - 1) as f32).round() as i32;
             p.rect(Rect(x, BUFFER.1, 2, BUFFER.3), RED);
         }
+        for n in 0..=4 {
+            p.text_in(
+                Face::Condensed,
+                32 + n * 180,
+                164,
+                13,
+                &format!("{:.0}", length * n as f32 / 4.),
+                INK2,
+            );
+        }
         self.draw_meter(p);
-        // Item 4: Record and Stop, then the other actions.
+        // Item 4: Record and Stop, then the other actions and settings.
         let page = Page::Record;
-        for field in [Field::Record, Field::Clear, Field::Save] {
-            self.draw_action(p, page, field);
+        for field in page.fields() {
+            match field {
+                Field::Setting(_) => self.draw_field(p, page, *field),
+                _ => self.draw_action(p, page, *field),
+            }
         }
-        for field in &page.fields()[3..] {
-            self.draw_field(p, page, *field);
-        }
+        p.text(314, ROW[1], 16, "Start mode", INK2);
     }
 
     /// Item 3: blue, amber within the last 6 dB behind a thin line, a
     /// one-second peak tick and a latching Clip mark. The fill is 10 pixels
     /// tall so a full-scale bar stays under 2% of the screen in Dark (5.5).
     fn draw_meter(&mut self, p: &mut Painter) {
-        p.rect(METER, WELL);
+        p.text(32, 187, 16, "In", INK2);
+        // The engine reports no capture input: recording would stay silent.
+        if self.device.as_ref().is_some_and(|d| !d.input_connected()) {
+            p.text_in(Face::Condensed, 32, 203, 13, "No input", RED);
+        }
         let level = self.input_level();
-        if let Some((db, _)) = level.filter(|(db, _)| *db > METER_FLOOR) {
-            let x = meter_x(db);
-            let knee = meter_x(-6.);
-            p.rect(Rect(METER.0, METER.1 + 5, x.min(knee) - METER.0, 10), BLUE);
-            if x > knee {
-                p.rect(Rect(knee, METER.1 + 5, x - knee, 10), AMBER);
-            }
+        let db = level.map_or(METER_FLOOR, |(db, _)| db);
+        for n in 0..48 {
+            let x = METER.0 + n * 12;
+            let lit = db >= METER_FLOOR + (-METER_FLOOR) * n as f32 / 48.;
+            p.round_rect(
+                Rect(x, METER.1, 9, 12),
+                1,
+                if lit {
+                    if n >= 42 {
+                        AMBER
+                    } else {
+                        BLUE
+                    }
+                } else {
+                    TRACK
+                },
+            );
         }
-        p.rect(Rect(meter_x(-6.), METER.1 - 4, 1, METER.3 + 8), AMBER);
-        if let Some((peak, _)) = self.sample_ui.peak.filter(|(db, _)| *db > METER_FLOOR) {
-            p.rect(Rect(meter_x(peak) - 1, METER.1, 2, METER.3), INK);
-        }
-        let clip = self.sample_ui.clip;
-        p.round_rect(CLIP, 2, if clip { RED } else { INK3 });
-        p.round_rect(
-            Rect(CLIP.0 + 1, CLIP.1 + 1, CLIP.2 - 2, CLIP.3 - 2),
-            2,
-            if clip { RED_WASH } else { BACKGROUND },
+        p.stroke_aa(
+            &[(meter_x(-6.) as f32, 186.), (meter_x(-6.) as f32, 208.)],
+            1.,
+            AMBER,
         );
-        let face = if clip { Face::Bold } else { Face::Condensed };
-        let width = p.width_in(face, "Clip", 14).round() as i32;
-        p.text_in(
-            face,
-            CLIP.0 + (CLIP.2 - width) / 2,
-            CLIP.1 + 1,
-            14,
+        if let Some((peak, _)) = self.sample_ui.peak {
+            p.rect(Rect(meter_x(peak), 187, 2, 20), INK);
+        }
+        led(p, 714., 199., f32::from(self.sample_ui.clip), RED, 4.);
+        p.text(
+            726,
+            188,
+            13,
             "Clip",
-            if clip { RED } else { INK3 },
+            if self.sample_ui.clip { RED } else { INK3 },
         );
-        for db in [-48, -36, -24, -12, -6] {
-            let text = format!("{db}");
-            let width = p.width_in(Face::Condensed, &text, 14).round() as i32;
+        for db in [-48, -36, -24, -12, -6, 0] {
             p.text_in(
                 Face::Condensed,
-                meter_x(db as f32) - width / 2,
-                METER.1 + METER.3 + 4,
-                14,
-                &text,
+                meter_x(db as f32) - 10,
+                208,
+                13,
+                &format!("{db}"),
                 INK3,
             );
         }
-        p.text_right(
-            Face::Condensed,
-            meter_x(0.),
-            METER.1 + METER.3 + 4,
-            14,
-            "0 dB",
-            INK3,
-        );
     }
 
     fn draw_sample_page(&mut self, p: &mut Painter) {
+        plate(p, TOP, &self.patch().sample.clone(), None);
+        plate(p, LEFT, "File", None);
+        plate(p, RIGHT, "Playback", None);
         let slot = self.parts[self.part];
         let patch = self.patches[slot].clone();
         // The focused preset's sample with its loop, spray and playhead.
@@ -298,32 +347,33 @@ impl App {
         // Name, length, rate and channels.
         let length = self.sample_length(slot);
         let info = self.focused_sample_info();
-        p.fit_in(Face::Condensed, 16, 146, 20, 290, &patch.sample, INK);
-        p.text_in(Face::Regular, 330, 146, 20, &format!("{length:.2} s"), INK);
-        if let Some(info) = info {
-            p.text_in(
-                Face::Regular,
-                480,
-                146,
-                20,
-                &format!("{:.1} kHz", info.rate as f32 / 1000.),
-                INK,
-            );
-            let channels = match info.channels {
-                1 => "Mono".to_string(),
-                2 => "Stereo".to_string(),
-                n => format!("{n} channels"),
-            };
-            p.text_in(Face::Regular, 630, 146, 20, &channels, INK);
-        }
-        p.text_in(Face::Condensed, 30, 184, 16, "Tuning", INK2);
-        p.text_in(Face::Condensed, 422, 184, 16, "Import", INK2);
+        let info_text = info
+            .as_ref()
+            .map(|i| {
+                format!(
+                    "{:.1} kHz     {} channel{}     {:.1} MB",
+                    i.rate as f32 / 1000.,
+                    i.channels,
+                    if i.channels == 1 { "" } else { "s" },
+                    i.bytes as f32 / 1_000_000.
+                )
+            })
+            .unwrap_or_default();
+        p.text(40, 188, 16, &format!("{length:.2} s     {info_text}"), INK2);
+        p.text_right(
+            Face::Condensed,
+            768,
+            188,
+            16,
+            &format!("Loop {:.2} - {:.2} s", loop_lo * length, loop_hi * length),
+            INK2,
+        );
         let page = Page::Sample;
-        for field in &page.fields()[..5] {
-            self.draw_field(p, page, *field);
-        }
-        for field in [Field::Save, Field::Copy, Field::Clear] {
-            self.draw_action(p, page, field);
+        for field in page.fields() {
+            match field {
+                Field::Setting(_) => self.draw_field(p, page, *field),
+                _ => self.draw_action(p, page, *field),
+            }
         }
     }
 
@@ -353,154 +403,196 @@ impl App {
         !self.sample_ui.strip && self.sample_ui.page == page && self.sample_field() == field
     }
 
-    /// Record/Stop, Clear sample, Save sample and Copy to preset, with the
-    /// keycap of the panel button that performs the same action.
+    /// Record/Stop, Clear, Save and Copy as action tiles: the tile look of
+    /// the Patch pages' choices, an icon over the name. Record turns red
+    /// while it records; focus is orange with brackets, as everywhere.
     fn draw_action(&mut self, p: &mut Painter, page: Page, field: Field) {
-        let r = field_rect(page, field);
+        let t = field_rect(page, field);
         let focused = self.focused(page, field);
-        if field == Field::Record {
-            let recording = self.recording.is_some();
-            if recording {
-                p.round_rect(r, 4, RED);
-                p.round_rect(Rect(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4), 3, RED_WASH);
-                p.rect(Rect(r.0 + 20, r.1 + 17, 14, 14), RED);
-                p.text_in(Face::Bold, r.0 + 46, r.1 + 13, 20, "Stop", RED);
-                if focused {
-                    // Focus never relies on color alone: a frame outside.
-                    p.outline(Rect(r.0 - 5, r.1 - 5, r.2 + 10, r.3 + 10), 2, BLUE);
-                }
-            } else {
-                components::button(p, r, "", focused, INK, None);
-                p.disc((r.0 + 27) as f32, (r.1 + 24) as f32, 7., RED);
-                p.text_in(
-                    if focused { Face::Bold } else { Face::Condensed },
-                    r.0 + 46,
-                    r.1 + 13,
-                    20,
-                    "Record",
-                    if focused { BLUE } else { INK },
-                );
-            }
-            return;
-        }
-        let key = match field {
-            // Panel Save opens the sheet for the lit type (J6), so its keycap
-            // shows only while Sample is lit.
-            Field::Save => {
-                (self.files_ui.lit == overlay::DataKind::Sample).then_some(("Save", BLUE))
-            }
-            Field::Copy => Some(("Copy", BLUE)),
-            _ => None,
-        };
-        components::button(
-            p,
-            r,
-            label(field),
-            focused,
-            if focused { BLUE } else { INK },
-            key,
+        let recording = field == Field::Record && self.recording.is_some();
+        p.round_rect(t, 3, if recording { RED } else { CAP_EDGE });
+        p.round_rect(
+            Rect(t.0 + 1, t.1 + 1, t.2 - 2, t.3 - 2),
+            2,
+            if recording { RED_WASH } else { CAP },
         );
+        let ink = if focused { VALUE_FOCUS } else { INK2 };
+        let (cx, cy) = ((t.0 + t.2 / 2) as f32, (t.1 + 20) as f32);
+        match field {
+            Field::Record if recording => p.rect(Rect(cx as i32 - 6, cy as i32 - 6, 12, 12), RED),
+            Field::Record => p.disc_aa(cx, cy, 7., RED),
+            Field::Clear => {
+                p.stroke_aa(&[(cx - 6., cy - 6.), (cx + 6., cy + 6.)], 1.8, ink);
+                p.stroke_aa(&[(cx - 6., cy + 6.), (cx + 6., cy - 6.)], 1.8, ink);
+            }
+            Field::Save => {
+                p.stroke_aa(&[(cx, cy - 9.), (cx, cy + 3.)], 1.8, ink);
+                p.stroke_aa(
+                    &[(cx - 5., cy - 2.), (cx, cy + 3.), (cx + 5., cy - 2.)],
+                    1.8,
+                    ink,
+                );
+                p.stroke_aa(&[(cx - 9., cy + 8.), (cx + 9., cy + 8.)], 1.8, ink);
+            }
+            Field::Copy => {
+                p.outline(Rect(cx as i32 - 9, cy as i32 - 9, 12, 14), 1, ink);
+                p.round_rect(Rect(cx as i32 - 4, cy as i32 - 4, 13, 15), 1, ink);
+                p.round_rect(Rect(cx as i32 - 3, cy as i32 - 3, 11, 13), 1, CAP);
+            }
+            Field::Setting(_) | Field::Capture(_) => {}
+        }
+        let name = match field {
+            Field::Record if recording => "Stop",
+            Field::Record => "Record",
+            Field::Clear => "Clear",
+            Field::Save => "Save",
+            Field::Copy => "Copy",
+            Field::Setting(_) | Field::Capture(_) => "",
+        };
+        let width = p.width_in(Face::Condensed, name, 16);
+        p.text_in(
+            Face::Condensed,
+            (cx - width / 2.).round() as i32,
+            t.1 + t.3 - 24,
+            16,
+            name,
+            ink,
+        );
+        if focused {
+            brackets(p, Rect(t.0 - 3, t.1 - 3, t.2 + 6, t.3 + 6), VALUE_FOCUS);
+        }
     }
 
-    /// A field row: label left, value right. Moving focus is a blue bar on a
-    /// raised row; a grab is an amber row with the value between angle marks,
-    /// a range bar for numbers and a row of dots for choices (3.5, 3.6).
+    /// Settings in the Patch pages' forms: a page dial with its name and
+    /// slider caption above, a switch row (LED, name, value), or segments.
+    /// Focus and a grab are orange with brackets.
     fn draw_field(&mut self, p: &mut Painter, page: Page, field: Field) {
         let Field::Setting(id) = field else {
             return;
         };
+        let i = self.setting_index(id);
         let r = field_rect(page, field);
-        let index = self.setting_index(id);
-        let setting = self.catalog[index].clone();
-        let grab = self.sample_ui.grab.filter(|g| g.index == index);
-        let focused = self.focused(page, field);
-        // Inactive while recording, still focusable (rule 3.5.7).
-        let inactive = id == "sample_size" && self.recording.is_some();
+        let setting = self.catalog[i].clone();
+        let grab = self.sample_ui.grab.filter(|g| g.index == i);
         let value = grab.map_or_else(|| self.value(&setting), |g| g.draft);
-        if grab.is_some() {
-            p.round_rect(r, 3, AMBER_WASH);
-            p.rect(Rect(r.0, r.1, 3, r.3), AMBER);
-        } else if focused {
-            p.round_rect(r, 3, RAISED);
-            p.rect(Rect(r.0, r.1, 3, r.3), BLUE);
-        }
-        let text_y = r.1 + 9;
-        p.fit_in(
-            Face::Condensed,
-            r.0 + 14,
-            text_y,
-            20,
-            220,
-            label(field),
-            if inactive {
-                INK3
-            } else if focused {
-                INK
-            } else {
-                INK2
-            },
-        );
-        let text = self.sample_value_text(id, &setting.kind, value);
-        let right = r.0 + r.2 - 14;
-        if grab.is_some() {
-            p.text_right(
-                Face::Bold,
-                right,
-                text_y,
-                20,
-                &format!("\u{2039} {text} \u{203a}"),
-                AMBER,
-            );
-        } else {
-            let color = if inactive {
-                INK3
-            } else {
-                match setting.kind {
-                    Kind::Toggle if value > 0. => BLUE,
-                    Kind::Toggle => INK2,
-                    _ => INK,
-                }
-            };
-            p.text_right(Face::Regular, right, text_y, 20, &text, color);
-        }
-        if let Some(grab) = grab {
-            match &setting.kind {
-                Kind::Number { min, max, .. } => {
-                    let bar = Rect(r.0 + 14, r.1 + r.3 - 7, r.2 - 28, 2);
-                    let at = |v: f32| {
-                        bar.0
-                            + (((v - min) / (max - min)).clamp(0., 1.) * bar.2 as f32).round()
-                                as i32
-                    };
-                    if *min < 0. && *max > 0. {
-                        components::draw_signed_fraction(
-                            p,
-                            bar,
-                            (grab.draft - min) / (max - min),
-                            -min / (max - min),
-                            AMBER,
-                        );
+        let focused = self.focused(page, field);
+        match setting.kind {
+            Kind::Number { .. } => {
+                let x = (r.0 + r.2 / 2) as f32;
+                let v = self.sample_value_text(id, &setting.kind, value);
+                knob(
+                    p,
+                    Knob {
+                        caption_width: 0.,
+                        unit: "",
+                        x,
+                        y: DIAL_Y,
+                        r: DIAL,
+                        base: self.range_fraction(LiveTarget::Setting(i), value),
+                        live: None,
+                        zero: self.target_zero(LiveTarget::Setting(i)),
+                        label: "",
+                        value: &v,
+                        value_color: if focused { VALUE_FOCUS } else { INK },
+                        arcs: vec![],
+                        focus: focused.then_some(VALUE_FOCUS),
+                        legend: "",
+                    },
+                );
+                control_caption(
+                    p,
+                    x,
+                    DIAL_Y - DIAL - 31.,
+                    16,
+                    match id {
+                        "rec_level" => "Level",
+                        "monitor" => "Monitor",
+                        "sample_size" => "Size",
+                        "tuning" => "Keyboard",
+                        _ => "Pitch",
+                    },
+                    self.binding_legend(i),
+                    if focused {
+                        VALUE_FOCUS
                     } else {
-                        p.rect(bar, OUTLINE);
-                        p.rect(Rect(bar.0, bar.1, at(grab.draft) - bar.0, 2), AMBER);
-                    }
-                    p.rect(Rect(at(grab.original) - 1, bar.1 - 3, 2, 8), INK);
-                }
-                Kind::Choice(options) => {
-                    let n = options.len() as i32;
-                    for i in 0..n {
-                        let x = right - (n - 1 - i) * 12 - 3;
-                        let current = i == grab.draft as i32;
-                        p.disc(
-                            x as f32,
-                            (r.1 + r.3 - 6) as f32,
-                            if current { 3. } else { 2. },
-                            if current { AMBER } else { OUTLINE },
-                        );
-                    }
-                }
-                Kind::Toggle => {}
+                        crate::draw::CONTROL_LABEL
+                    },
+                );
+                return;
             }
+            Kind::Toggle => {
+                let (x, y, w) = (r.0 + 6, r.1 + 4, r.2 - 12);
+                led(p, (x + 8) as f32, (y + 10) as f32, value, BLUE, 5.);
+                p.text(
+                    x + 24,
+                    y,
+                    16,
+                    match id {
+                        "convert" => "To 44.1 kHz",
+                        "preview" => "Sound previews",
+                        _ => label(field),
+                    },
+                    INK2,
+                );
+                p.text_right(
+                    Face::Bold,
+                    x + w,
+                    y,
+                    16,
+                    if value > 0. { "On" } else { "Off" },
+                    if focused { VALUE_FOCUS } else { INK },
+                );
+            }
+            Kind::Choice(options) => {
+                let n = options.len().max(1) as i32;
+                let w = (SEGMENTS.2 - 6 * (n - 1)) / n;
+                let current = self.get(id) as usize;
+                let shown = value.round().max(0.) as usize;
+                for (k, name) in options.iter().enumerate() {
+                    let t = Rect(SEGMENTS.0 + k as i32 * (w + 6), SEGMENTS.1, w, SEGMENTS.3);
+                    let selected = current == k;
+                    let pending = grab.is_some() && shown == k && shown != current;
+                    p.round_rect(
+                        t,
+                        3,
+                        if pending {
+                            VALUE_FOCUS
+                        } else if selected {
+                            INK2
+                        } else {
+                            CAP_EDGE
+                        },
+                    );
+                    p.round_rect(
+                        Rect(t.0 + 1, t.1 + 1, t.2 - 2, t.3 - 2),
+                        2,
+                        if selected { BLUE_WASH } else { CAP },
+                    );
+                    let text = ["Off", "Position", "Wiper", "Start"]
+                        .get(k)
+                        .copied()
+                        .unwrap_or(name);
+                    let tw = p.width_in(Face::Condensed, text, 16);
+                    p.fit_in(
+                        Face::Condensed,
+                        (t.0 as f32 + (t.2 as f32 - tw) / 2.).round() as i32,
+                        t.1 + 6,
+                        16,
+                        t.2 - 4,
+                        text,
+                        if focused && shown == k {
+                            VALUE_FOCUS
+                        } else if selected {
+                            INK
+                        } else {
+                            INK2
+                        },
+                    );
+                }
+            }
+        }
+        if focused {
+            brackets(p, r, VALUE_FOCUS);
         }
     }
 

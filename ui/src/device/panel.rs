@@ -35,13 +35,18 @@ unsafe extern "C" fn pot(id: i32, raw: i32) {
     }
 }
 // The original encoder edits remembered controls/focus before emitting GUI
-// notifications. During NES, rebase its MCU-owned count first so its original
-// handler takes the pinned zero-delta path. That also retains the normal GUI
-// first-report synchronization. Actual game deltas travel separately.
+// notifications. Establish the retained MCU count before the very first call:
+// a fresh engine's zero reference must never fine-edit sound or focus a part.
+// NES and Main quick focus also use the original handler's zero-delta path;
+// their subsequent movement travels separately. `enc_value` is the handler's
+// own previous count (see `prepare`); writing anything else leaves the
+// engine's delta intact, so four parts change focus under Main's bottom bar.
 unsafe extern "C" fn encoder(id: i32, raw: i32) {
     if let Some(h) = HOOKS.get() {
         let seen = h.encoder_seen.swap(true, Relaxed);
-        if h.input.game.active.load(Acquire) {
+        let game = h.input.game.active.load(Acquire);
+        let status = h.input.status_focus.load(Acquire);
+        if !seen || game || status {
             let previous = (h.enc_value as *const i32).read_volatile() as i16;
             (h.enc_value as *mut i32).write_volatile(raw);
             let ipc = (h.ipc as *const *const Ipc).read_volatile();
@@ -49,10 +54,12 @@ unsafe extern "C" fn encoder(id: i32, raw: i32) {
                 !ipc.is_null() && std::ptr::addr_of!((*ipc).encoder_invert).read_volatile() != 0;
             if seen {
                 let delta = (raw as i16).wrapping_sub(previous) as i32;
-                h.input
-                    .game
-                    .encoder
-                    .fetch_add(if invert { -delta } else { delta }, Release);
+                let target = if game {
+                    &h.input.game.encoder
+                } else {
+                    &h.input.status_encoder
+                };
+                target.fetch_add(if invert { -delta } else { delta }, Release);
             }
         }
         (h.encoder)(id, raw);
@@ -83,9 +90,6 @@ pub(super) unsafe fn prepare(lib: &libloading::Library) -> Result<Prepared> {
         .get::<*const u8>(b"shift_enabled\0")
         .map_err(|e| e.to_string())? as usize;
     let original_encoder: Actuate = *lib.get(b"phui_actuate_enc\0").map_err(|e| e.to_string())?;
-    let enc_value = *lib
-        .get::<*mut i32>(b"enc_val\0")
-        .map_err(|e| e.to_string())? as usize;
     let ipc = *lib
         .get::<*mut *mut Ipc>(b"ipc\0")
         .map_err(|e| e.to_string())? as usize;
@@ -96,10 +100,24 @@ pub(super) unsafe fn prepare(lib: &libloading::Library) -> Result<Prepared> {
         || map as usize != base + 0x22e58
         || shift != base + 0x1b6b21
         || original_encoder as usize != base + 0x26f38
-        || enc_value != base + 0x1b6af8
     {
         return Err("Panel handler addresses differ from pinned 3.4.4".into());
     }
+    // phui_actuate_enc measures each turn against its own previous count in
+    // .bss, not the exported enc_val: `ldr r1, [pc, #0xd04]` and
+    // `ldrsh r1, [pc, r1]` read it, `ldr r0, [pc, #0x170]` and
+    // `str r9, [pc, r0]` store the new raw count; both resolve to 0x40e1a94.
+    let code = |offset: usize| ((base + offset) as *const u32).read();
+    if code(0x26f58) != 0xe59f_1d04
+        || code(0x26f68) != 0xe19f_10f1
+        || code(0x27c64) != 0x040b_ab24
+        || code(0x27c30) != 0xe59f_0170
+        || code(0x27c34) != 0xe78f_9000
+        || code(0x27da8) != 0x040b_9e58
+    {
+        return Err("Encoder count reference differs from pinned 3.4.4".into());
+    }
+    let enc_value = base + 0x40e_1a94;
     let pot_slot = (base + 0x1b6480) as *mut Actuate;
     let button_slot = (base + 0x1b62b0) as *mut Actuate;
     let encoder_slot = (base + 0x1b6874) as *mut Actuate;
@@ -262,6 +280,27 @@ mod tests {
             assert_eq!(BUTTONS.load(Relaxed), 6, "Shift+DEST stays native");
         }
         unsafe {
+            // A retained MCU count must not reach the original Main fine-edit
+            // or multi-part focus logic before its reference is established.
+            for (parts, initial, inverted) in [(1, 700, 0), (4, -76, 1)] {
+                HOOKS.get().unwrap().encoder_seen.store(false, Relaxed);
+                reference.write(0);
+                PARTS.store(parts, Relaxed);
+                (*ipc).encoder_invert = inverted;
+                let base = BASE.load(Relaxed);
+                let focus = FOCUS.load(Relaxed);
+                encoder_slot(0, initial);
+                assert_eq!(ENC_DELTA.load(Relaxed), 0);
+                assert_eq!(BASE.load(Relaxed), base);
+                assert_eq!(FOCUS.load(Relaxed), focus);
+                encoder_slot(0, initial + 1);
+                assert_eq!(ENC_DELTA.load(Relaxed), if inverted == 0 { 1 } else { -1 });
+            }
+            HOOKS.get().unwrap().encoder_seen.store(false, Relaxed);
+            reference.write(0);
+            PARTS.store(1, Relaxed);
+            FOCUS.store(0, Relaxed);
+            (*ipc).encoder_invert = 0;
             input.game.active.store(true, Release);
             let base = BASE.load(Relaxed);
             let mut stream = crate::device::native::PanelStream::default();
@@ -293,6 +332,32 @@ mod tests {
             PARTS.store(1, Relaxed);
             encoder_slot(0, 704);
             assert_eq!(BASE.load(Relaxed), base + 1);
+            input.status_focus(true);
+            let base = BASE.load(Relaxed);
+            encoder_slot(0, 705);
+            assert_eq!(input.take_status_encoder(), 1);
+            assert_eq!(ENC_DELTA.load(Relaxed), 0);
+            assert_eq!(
+                BASE.load(Relaxed),
+                base,
+                "quick focus never also fine-adjusts native sound"
+            );
+            (*ipc).encoder_invert = 1;
+            encoder_slot(0, 704);
+            assert_eq!(
+                input.take_status_encoder(),
+                1,
+                "native inverted counter direction is retained"
+            );
+            assert_eq!(ENC_DELTA.load(Relaxed), 0);
+            input.status_focus(false);
+            encoder_slot(0, 703);
+            assert_eq!(
+                ENC_DELTA.load(Relaxed),
+                1,
+                "ordinary native Main encoder resumes without accumulated jump"
+            );
+            assert_eq!(input.take_status_encoder(), 0);
             let buttons = BUTTONS.load(Relaxed);
             *shift = 1;
             button_slot(23, 1);

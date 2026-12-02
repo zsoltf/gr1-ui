@@ -1,0 +1,86 @@
+; NumberZ original: two internal click clocks excite a bounded tuned feedback loop.
+; P0 Tune, P1 Damping, P2 Excitation/drive; zero drive disables clicks and decays.
+; No external audio excitation. Mono output. Reference32768Hz.
+mem string 513
+skp run,6
+clr
+or $000100
+wrax REG30,0.0
+sof 0.0,0.4990234375
+wrax REG10,1.0
+wrax REG12,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof -0.01171875,0.015625
+wrax REG20,0.0
+ldax POT1
+sof 1.00390625,0.0
+sof -0.875,0.9990234375
+wrax REG21,0.0
+ldax POT2
+sof 1.00390625,0.0
+wrax REG22,1.0
+sof 0.25,-0.125
+wrax REG23,0.0
+clr
+wrax REG14,0.0
+clr
+or $0001FD
+rdax REG10,1.0
+and $3FFFFF
+wrax REG10,1.0
+rdax REG11,-1.0
+skp gez,clock10_ready
+ldax REG22
+sof 0.015625,0.0
+rdax REG14,1.0
+wrax REG14,0.0
+clock10_ready:
+ldax REG10
+wrax REG11,0.0
+clr
+or $0002DD
+rdax REG12,1.0
+and $3FFFFF
+wrax REG12,1.0
+rdax REG13,-1.0
+skp gez,clock12_ready
+ldax REG22
+sof -0.015625,0.0
+rdax REG14,1.0
+wrax REG14,0.0
+clock12_ready:
+ldax REG12
+wrax REG13,0.0
+ldax REG20
+wrax ADDR_PTR,0.0
+rmpa 0.5
+wrax REG0,0.0
+ldax REG20
+rdax REG30,1.0
+wrax ADDR_PTR,0.0
+rmpa 0.5
+rdax REG0,1.0
+rdax REG1,-1.0
+mulx REG21
+rdax REG1,1.0
+wrax REG1,1.0
+rdfx REG2,0.0009765625
+wrhx REG2,-1.0
+wrax REG3,1.0
+mulx REG23
+rdax REG3,1.0
+rdax REG14,1.0
+sof 1.99993896484375,0.0
+sof 1.99993896484375,0.0
+sof 0.5,0.0
+wrax REG4,1.0
+mulx REG4
+mulx REG4
+sof -1.33331298828125,0.0
+rdax REG4,1.0
+sof 0.5,0.0
+wra string,0.0
+ldax REG3
+wrax DACL,1.0
+wrax DACR,0.0

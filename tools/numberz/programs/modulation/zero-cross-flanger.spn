@@ -1,0 +1,47 @@
+; NumberZ original. Standard moving-delay/window recurrences; no imported program code.
+; Native reference clock32768Hz. CHO interpolation/range has SDK fidelity limits.
+; Zero Cross: POT0 rate, POT1 sweep, POT2 inverted wet mix. Raw POT2=.5 is equal mix. Dry latency192samples; wet192+/-80 native samples.
+mem left 513
+mem right 513
+skp run,1
+wlds SIN0,10,64
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax POT2
+wrax REG22, 0.0
+ldax REG20
+sof 0.0439453125,0.0048828125
+wrax SIN0_RATE,0.0
+ldax REG21
+sof 0.009765625,0.0
+wrax SIN0_RANGE,0.0
+ldax ADCL
+wra left,0.0
+ldax ADCR
+wra right,0.0
+cho rda,SIN0,REG|COMPC,left+192
+cho rda,SIN0,0,left+192+1
+sof -1.0,0.0
+wrax REG0,0.0
+rda left+192,1.0
+wrax REG1,0.0
+ldax REG0
+rdax REG1, -1.0
+mulx REG22
+rdax REG1, 1.0
+wrax DACL, 0.0
+cho rda,SIN0,REG|COMPC|COS,right+192
+cho rda,SIN0,COS,right+192+1
+sof -1.0,0.0
+wrax REG0,0.0
+rda right+192,1.0
+wrax REG1,0.0
+ldax REG0
+rdax REG1, -1.0
+mulx REG22
+rdax REG1, 1.0
+wrax DACR, 0.0

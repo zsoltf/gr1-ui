@@ -1,0 +1,91 @@
+; NumberZ original. Two windowed grains from mono history, native32768Hz.
+; Grain phases and capture live entirely in the FV-1 program.
+mem history 16385
+; Drift: P0 grain~8..64ms; P1 scatter0..400ms; P2 wet mix. Always live.
+skp run,6
+clr
+or $123456
+wrax REG5,0.0
+clr
+or $1638F1
+wrax REG18,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof -0.001708984375,0.001953125
+wrax REG2,0.0
+ldax POT1
+sof 1.00390625,0.0
+wrax REG3,0.0
+ldax POT2
+sof 1.00390625,0.0
+wrax REG4,0.0
+ldax ADCL
+sof 0.5,0.0
+rdax ADCR,0.5
+wra history,0.0
+ldax REG0
+rdax REG2,1.0
+and $3FFFFF
+wrax REG0,0.0
+ldax REG0
+rdax REG1,-1.0
+skp gez,head0_ready
+ldax REG5
+rdax REG18,1.0
+and $3FFFFF
+wrax REG5,1.0
+mulx REG3
+sof 0.79998779296875,0.03125
+wrax REG6,0.0
+head0_ready:
+ldax REG0
+sof 1.0,-0.25
+skp neg,head1_ready
+ldax REG1
+sof 1.0,-0.25
+skp gez,head1_ready
+ldax REG5
+rdax REG18,1.0
+and $3FFFFF
+wrax REG5,1.0
+mulx REG3
+sof 0.79998779296875,0.03125
+wrax REG7,0.0
+head1_ready:
+ldax REG0
+wrax REG1,0.0
+ldax REG0
+sof 1.0,-0.25
+absa
+sof -2.0,0.5
+sof 1.99993896484375,0.0
+wrax REG8,1.0
+sof -1.0,0.5
+sof 1.0,0.5
+wrax REG9,0.0
+ldax REG6
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG8
+wrax REG10,0.0
+ldax REG7
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG9
+wrax REG11,0.0
+ldax REG10
+rdax REG11,0.5
+wrax REG12,0.0
+ldax REG11
+rdax REG10,0.5
+wrax REG13,0.0
+ldax REG12
+rdax ADCL,-1.0
+mulx REG4
+rdax ADCL,1.0
+wrax DACL,0.0
+ldax REG13
+rdax ADCR,-1.0
+mulx REG4
+rdax ADCR,1.0
+wrax DACR,0.0

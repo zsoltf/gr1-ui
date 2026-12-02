@@ -1,0 +1,75 @@
+; NumberZ original: Copper Drive. Cubic soft saturation, followed by a tone filter.
+; POT0 Drive 1..8. POT1 Tone alpha 0.0625..1. POT2 Wet mix.
+; Wet is half-level: y = 0.5 * (1.5*x - 0.5*x^3), after bounded drive.
+; Dynamic internal saturation is intentional; final wet output is bounded to 0.5.
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG4, 0.0
+ldax REG4
+sof 0.875, 0.125
+wrax REG4, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG5, 0.0
+ldax REG5
+sof 0.9375, 0.0625
+wrax REG5, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG6, 0.0
+ldax ADCL
+mulx REG4
+wrax REG7, 1.0
+rdax REG7, 1.0
+wrax REG7, 1.0
+rdax REG7, 1.0
+wrax REG7, 1.0
+rdax REG7, 1.0
+wrax REG7, 1.0
+mulx REG7
+mulx REG7
+; Distribute the final half-level gain so neither scaled term clips.
+sof -0.25, 0.0
+rdax REG7, 0.75
+rdax REG0, -1.0
+mulx REG5
+rdax REG0, 1.0
+wrax REG0, 1.0
+wrax REG2, 0.0
+ldax ADCR
+mulx REG4
+wrax REG7, 1.0
+rdax REG7, 1.0
+wrax REG7, 1.0
+rdax REG7, 1.0
+wrax REG7, 1.0
+rdax REG7, 1.0
+wrax REG7, 1.0
+mulx REG7
+mulx REG7
+; Distribute the final half-level gain so neither scaled term clips.
+sof -0.25, 0.0
+rdax REG7, 0.75
+rdax REG1, -1.0
+mulx REG5
+rdax REG1, 1.0
+wrax REG1, 1.0
+wrax REG3, 0.0
+ldax ADCL
+mulx REG6
+sof -1.0, 0.0
+rdax ADCL, 1.0
+wrax REG7, 0.0
+ldax REG2
+mulx REG6
+rdax REG7, 1.0
+wrax DACL, 0.0
+ldax ADCR
+mulx REG6
+sof -1.0, 0.0
+rdax ADCR, 1.0
+wrax REG7, 0.0
+ldax REG3
+mulx REG6
+rdax REG7, 1.0
+wrax DACR, 0.0

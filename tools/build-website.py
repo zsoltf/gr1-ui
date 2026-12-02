@@ -22,7 +22,8 @@ def build(bundle, output):
             shutil.copyfile(ROOT / directory / name, output / directory / name)
     shutil.copytree(ROOT / 'web/images', output / 'web/images')
     shutil.copyfile(bundle, output / 'web/gr1-ui-download.tar.gz')
-    (output / 'index.html').write_text('<!doctype html><meta http-equiv="refresh" content="0;url=web/"><a href="web/">GR-1 interface</a>\n')
+    shutil.copyfile(ROOT / 'RELEASE-NOTES.md', output / 'RELEASE-NOTES.md')
+    (output / 'index.html').write_text('<!doctype html><meta http-equiv="refresh" content="0;url=web/"><a href="web/">GR-1 Phoenix</a>\n')
 
 
 if __name__ == '__main__':

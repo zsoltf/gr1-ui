@@ -1,0 +1,74 @@
+; Original NumberZ stereo echo, written for this repository.
+; At 32768 Hz: left 8192 samples (250 ms), right 12288 (375 ms).
+; All three POTs are normalized below to span their full endpoints.
+; POT0: Wet mix, 0 = dry, 1 = wet only.
+; POT1: Feedback, 0..0.75. Input to each loop is attenuated to 0.25.
+; POT2: Repeat tone, one-pole alpha = 0.125 + 0.875 * POT2.
+; Alpha 0.125 is dark (~697 Hz); alpha 1 is bright (no smoothing).
+; The low-pass filters both wet output and feedback. No cross-channel routing.
+; MEM operands are final relative offsets; each reserves offset + 1 words.
+mem echoL 8192
+mem echoR 12288
+
+; Normalize the 9-bit POT range so its maximum reaches the mix/tone endpoint.
+; 257/256 is an exact SOF coefficient; positive saturation caps it at unity.
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG7, 0.0
+
+; Feedback and low-pass coefficients.
+ldax POT1
+sof 1.00390625, 0.0
+sof 0.75, 0.0
+wrax REG4, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+sof 0.875, 0.125
+wrax REG5, 0.0
+
+; Left delay read, low-pass, and bounded feedback write.
+clr
+rda echoL#, 1.0
+rdax REG0, -1.0
+mulx REG5
+rdax REG0, 1.0
+wrax REG0, 1.0
+wrax REG2, 0.0
+ldax REG2
+mulx REG4
+rdax ADCL, 0.25
+wra echoL, 0.0
+
+; Right delay read, low-pass, and bounded feedback write.
+clr
+rda echoR#, 1.0
+rdax REG1, -1.0
+mulx REG5
+rdax REG1, 1.0
+wrax REG1, 1.0
+wrax REG3, 0.0
+ldax REG3
+mulx REG4
+rdax ADCR, 0.25
+wra echoR, 0.0
+
+; Linear crossfade: dry * (1-mix) + filtered delay * mix.
+; Compute each dry subtraction before adding wet to avoid a large wet-dry delta.
+ldax ADCL
+mulx REG7
+sof -1.0, 0.0
+rdax ADCL, 1.0
+wrax REG6, 0.0
+ldax REG2
+mulx REG7
+rdax REG6, 1.0
+wrax DACL, 0.0
+ldax ADCR
+mulx REG7
+sof -1.0, 0.0
+rdax ADCR, 1.0
+wrax REG6, 0.0
+ldax REG3
+mulx REG7
+rdax REG6, 1.0
+wrax DACR, 0.0

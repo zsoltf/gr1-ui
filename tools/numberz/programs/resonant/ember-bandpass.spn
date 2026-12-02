@@ -1,0 +1,69 @@
+; Original NumberZ DSP, based on standard filter recurrences, no imported example code.
+; Symmetric band readout gives DC/Nyquist zeros without a large intermediate sum.
+; Clock 32768 Hz; register arithmetic; normalized 9-bit POT endpoints.
+; Ember Bandpass: stereo two-integrator bandpass, damping-normalized output.
+; POT0 f=.03125+.34375*N (~160..2000 Hz). POT1 r=.875-.75*N (Q~1/r).
+; POT2 wet mix. Excitation1/4, output r*(band[n]+band[n-1]); useful headroom at high Q.
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax REG20
+sof 0.34375, 0.03125
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax REG21
+sof -0.75, 0.875
+wrax REG21, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG1
+mulx REG21
+wrax REG4, -1.0
+rdax REG0, -1.0
+rdax ADCL, 0.25
+mulx REG20
+rdax REG1, 1.0
+wrax REG1, 1.0
+mulx REG20
+rdax REG0, 1.0
+wrax REG0, 0.0
+ldax REG1
+mulx REG21
+rdax REG4, 1.0
+wrax REG4, 0.0
+ldax REG3
+mulx REG21
+wrax REG5, -1.0
+rdax REG2, -1.0
+rdax ADCR, 0.25
+mulx REG20
+rdax REG3, 1.0
+wrax REG3, 1.0
+mulx REG20
+rdax REG2, 1.0
+wrax REG2, 0.0
+ldax REG3
+mulx REG21
+rdax REG5, 1.0
+wrax REG5, 0.0
+ldax ADCL
+mulx REG22
+sof -1.0, 0.0
+rdax ADCL, 1.0
+wrax REG6, 0.0
+ldax REG4
+mulx REG22
+rdax REG6, 1.0
+wrax DACL, 0.0
+ldax ADCR
+mulx REG22
+sof -1.0, 0.0
+rdax ADCR, 1.0
+wrax REG6, 0.0
+ldax REG5
+mulx REG22
+rdax REG6, 1.0
+wrax DACR, 0.0

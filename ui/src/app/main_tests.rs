@@ -29,7 +29,7 @@ fn count(p: &Painter, r: Rect, color: Color) -> usize {
         .count()
 }
 
-const READOUT: Rect = Rect(296, 430, 290, 46);
+const READOUT: Rect = Rect(552, 359, 240, 29);
 
 #[test]
 fn both_lfo_shapes_show_large_names_and_distinct_icons_then_expire() {
@@ -43,9 +43,14 @@ fn both_lfo_shapes_show_large_names_and_distinct_icons_then_expire() {
             let (left, top, value_y, size, icon) = if menu {
                 (244, 428, 448, 22, Rect(443, 449, 103, 27))
             } else {
-                (296, 430, 446, 28, Rect(485, 447, 97, 27))
+                (592, 359, 359, 26, Rect(744, 361, 48, 24))
             };
-            let text_area = Rect(left, top, 174, 46);
+            let text_area = Rect(
+                left,
+                top,
+                if menu { 174 } else { 142 },
+                if menu { 46 } else { 28 },
+            );
             let mut expected = Painter::new().unwrap();
             expected.theme = theme;
             expected.brightness = panel.app.appearance.brightness;
@@ -63,24 +68,36 @@ fn both_lfo_shapes_show_large_names_and_distinct_icons_then_expire() {
                     panel.events(&[(11, 0)]);
                     assert_eq!(panel.app.readout_target(), Some(LiveTarget::Setting(index)));
                     expected.rect(text_area, BACKGROUND);
-                    expected.text_in(
-                        Face::Condensed,
-                        left,
-                        top,
-                        16,
-                        &format!("LFO {} shape", lfo + 1),
-                        INK2,
-                    );
-                    expected.text_in(Face::Bold, left, value_y, size, name, AMBER);
+                    if menu {
+                        expected.text_in(
+                            Face::Condensed,
+                            left,
+                            top,
+                            16,
+                            &format!("LFO {} shape", lfo + 1),
+                            INK2,
+                        );
+                    }
+                    expected.text_in(Face::Bold, left, value_y, size, name, VALUE_FOCUS);
                     assert!(
                         panel.painter.save(text_area) == expected.save(text_area),
                         "LFO {} {name} large name, menu={menu}",
                         lfo + 1
                     );
-                    assert!(
-                        count(&panel.painter, icon, AMBER) > 100,
-                        "visible shape icon"
-                    );
+                    if menu {
+                        assert!(
+                            count(&panel.painter, icon, VALUE_FOCUS) > 100,
+                            "visible shape icon"
+                        );
+                    } else {
+                        expected.rect(icon, BACKGROUND);
+                        App::wave_glyph(&mut expected, shape, icon, 2, VALUE_FOCUS);
+                        assert_eq!(
+                            panel.painter.save(icon),
+                            expected.save(icon),
+                            "complete shape glyph in the new left readout"
+                        );
+                    }
                     let pixels = panel.painter.save(icon);
                     assert!(!icons.contains(&pixels), "{name} has its own icon");
                     icons.push(pixels);
@@ -105,7 +122,7 @@ fn both_lfo_shapes_show_large_names_and_distinct_icons_then_expire() {
                     panel.app.touch.last = Some((target, at - Duration::from_secs(2)));
                     panel.events(&[]);
                     assert!(panel.app.readout_target().is_none());
-                    assert_eq!(count(&panel.painter, icon, AMBER), 0);
+                    assert_eq!(count(&panel.painter, icon, VALUE_FOCUS), 0);
                 }
             }
         }
@@ -128,34 +145,36 @@ fn both_lfo_destinations_show_at_zero_immediately_and_remain_after_readout_expir
                 app.patch_mut().lfo_destinations[lfo] = Some(dest);
                 app.render(&mut p);
                 assert_eq!(app.readout_target(), Some(LiveTarget::Route(lfo, dest)));
-                let label = Rect(560, 285 + lfo as i32 * 88, 232, 18);
+                let label = Rect(698, 219 + lfo as i32 * 68, 94, 18);
                 expected.rect(label, BACKGROUND);
-                expected.text_in(
-                    Face::Condensed,
-                    label.0,
-                    label.1,
-                    14,
-                    &format!("{name} +0%"),
-                    AMBER,
-                );
+                let compact = match dest {
+                    5 => "Amp",
+                    6 => "PanSpr",
+                    _ => name,
+                };
+                expected.text_in(Face::Condensed, label.0, label.1, 13, compact, AMBER);
+                expected.text_right(Face::Condensed, 792, label.1, 13, "+0%", AMBER);
                 assert_eq!(
                     p.save(label),
                     expected.save(label),
                     "LFO {} {name}",
                     lfo + 1
                 );
-                let readout_name = Rect(296, 430, 284, 16);
+                let readout_name = Rect(592, 337, 200, 22);
                 expected.rect(readout_name, BACKGROUND);
                 expected.text_in(
-                    Face::Condensed,
-                    296,
-                    430,
-                    16,
+                    Face::Bold,
+                    592,
+                    337,
+                    18,
                     &format!("LFO {} > {name}", lfo + 1),
-                    INK2,
+                    INK,
                 );
                 assert_eq!(p.save(readout_name), expected.save(readout_name));
-                assert!(count(&p, READOUT, AMBER) > 100, "zero amount is visible");
+                assert!(
+                    count(&p, READOUT, VALUE_FOCUS) > 100,
+                    "zero amount is visible"
+                );
                 if dest == 7 {
                     if let Some(captures) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
                         p.png(&std::path::PathBuf::from(captures).join(format!(
@@ -171,14 +190,8 @@ fn both_lfo_destinations_show_at_zero_immediately_and_remain_after_readout_expir
                 app.render(&mut p);
                 assert!(app.readout_target().is_none());
                 expected.rect(label, BACKGROUND);
-                expected.text_in(
-                    Face::Condensed,
-                    label.0,
-                    label.1,
-                    14,
-                    &format!("{name} +0%"),
-                    BLUE,
-                );
+                expected.text_in(Face::Condensed, label.0, label.1, 13, compact, INK);
+                expected.text_right(Face::Condensed, 792, label.1, 13, "+0%", BLUE);
                 assert_eq!(
                     p.save(label),
                     expected.save(label),
@@ -213,10 +226,10 @@ fn both_lfo_amounts_reopen_and_refresh_the_readout_without_a_dest_press() {
                 let mut expected = Painter::new().unwrap();
                 expected.theme = theme;
                 expected.brightness = app.appearance.brightness;
-                let value_area = Rect(296, 446, 130, 28);
+                let value_area = Rect(592, 359, 200, 29);
                 expected.rect(value_area, BACKGROUND);
-                expected.text_in(Face::Bold, 296, 446, 28, text, AMBER);
-                let amber = rgb(&p, AMBER);
+                expected.text_in(Face::Bold, 592, 359, 24, text, VALUE_FOCUS);
+                let amber = rgb(&p, VALUE_FOCUS);
                 let mask = |pixels: Vec<u8>| {
                     pixels
                         .chunks_exact(4)
@@ -227,7 +240,10 @@ fn both_lfo_amounts_reopen_and_refresh_the_readout_without_a_dest_press() {
                     mask(p.save(value_area)) == mask(expected.save(value_area)),
                     "the large readout shows {text}"
                 );
-                assert!(count(&p, READOUT, AMBER) > 100, "large amount is visible");
+                assert!(
+                    count(&p, READOUT, VALUE_FOCUS) > 100,
+                    "large amount is visible"
+                );
                 let last = app.touch.last;
                 app.render(&mut p);
                 assert_eq!(
@@ -248,7 +264,7 @@ fn both_lfo_amounts_reopen_and_refresh_the_readout_without_a_dest_press() {
                 app.touch.last = Some((target, at - Duration::from_secs(2)));
                 app.render(&mut p);
                 assert!(app.readout_target().is_none());
-                assert_eq!(count(&p, READOUT, AMBER), 0);
+                assert_eq!(count(&p, READOUT, VALUE_FOCUS), 0);
             }
             app.patch_mut().routes[lfo][1] = 0.3;
             app.render(&mut p);
@@ -271,8 +287,8 @@ fn spotlight_brightens_only_the_spray_range() {
         count(&p, inside, SPOTLIGHT) > 50,
         "spray columns are spotlit"
     );
-    assert_eq!(count(&p, inside, WAVEFORM), 0);
-    assert!(count(&p, outside, WAVEFORM) > 50, "the rest stays dim");
+    assert_eq!(count(&p, inside, MAIN_WAVEFORM), 0);
+    assert!(count(&p, outside, MAIN_WAVEFORM) > 50, "the rest stays dim");
     assert_eq!(count(&p, outside, SPOTLIGHT), 0);
     assert!(
         count(&p, Rect(0, 414, 544, 10), BLUE) > 30,
@@ -284,12 +300,15 @@ fn spotlight_brightens_only_the_spray_range() {
 fn readout_answers_a_readback_change_then_clears() {
     let (mut app, mut p) = app();
     assert!(app.readout_target().is_none());
-    assert_eq!(count(&p, READOUT, AMBER), 0);
+    assert_eq!(count(&p, READOUT, VALUE_FOCUS), 0);
     // A Grain Size knob move reaches the view as a changed readback value.
     app.patch_mut().params[1] = 240.;
     app.render(&mut p);
     assert_eq!(app.readout_target(), Some(LiveTarget::Param(1, false)));
-    assert!(count(&p, READOUT, AMBER) > 200, "28 px amber value and bar");
+    assert!(
+        count(&p, READOUT, VALUE_FOCUS) > 200,
+        "28 px amber value and bar"
+    );
     assert!(
         count(&p, Rect(226, 196, 22, 22), AMBER) > 20,
         "grain-size bracket at the playhead"
@@ -298,7 +317,7 @@ fn readout_answers_a_readback_change_then_clears() {
     app.touch.last = Some((LiveTarget::Param(1, false), at - Duration::from_secs(2)));
     app.render(&mut p);
     assert!(app.readout_target().is_none());
-    assert_eq!(count(&p, READOUT, AMBER), 0);
+    assert_eq!(count(&p, READOUT, VALUE_FOCUS), 0);
 }
 
 #[test]
@@ -343,15 +362,47 @@ fn dsp_meter_is_labelled_and_visible_on_main_and_menus_only_when_enabled() {
             if menu {
                 panel.events(&[(13, 0)]);
             }
-            let area = Rect(684, 428, 100, 40);
+            let area = if menu {
+                Rect(684, 463, 64, 17)
+            } else {
+                Rect(728, 463, 64, 17)
+            };
             let dsp = panel.app.setting_index("dsp");
             panel.app.set(dsp, 0.);
             panel.events(&[]);
             let off = panel.painter.save(area);
             panel.app.set(dsp, 1.);
             panel.events(&[]);
-            assert!(count(&panel.painter, Rect(684, 457, 40, 8), BLUE) >= 40 * 8);
-            assert!(count(&panel.painter, Rect(684, 430, 100, 22), BLUE) > 100);
+            {
+                let mut label = Painter::new().unwrap();
+                label.theme = theme;
+                label.brightness = panel.painter.brightness;
+                label.clear();
+                label.text_in(Face::Condensed, area.0, 463, 13, "DSP", INK3);
+                label.text_right(Face::Condensed, area.0 + 64, 463, 13, " 43%", INK3);
+                let background = BACKGROUND.rgb(theme, label.brightness);
+                let mut ink = 0;
+                for (actual, expected) in panel
+                    .painter
+                    .save(area)
+                    .chunks_exact(4)
+                    .zip(label.save(area).chunks_exact(4))
+                {
+                    if expected[..3] != background {
+                        assert_eq!(actual, expected, "compact muted DSP label");
+                        ink += 1;
+                    }
+                }
+                assert!(
+                    ink > 15,
+                    "DSP label is present including antialiased pixels"
+                );
+                assert_eq!(
+                    count(&panel.painter, area, BLUE),
+                    0,
+                    "normal DSP is not blue emphasis"
+                );
+            }
             if let Some(dir) = std::env::var_os("GR1_UI_TEST_CAPTURE_DIR") {
                 panel
                     .painter
@@ -408,6 +459,12 @@ fn dark_large_fills_stay_below_the_brightness_rule() {
         CURVE_FILL,
         WAVEFORM_DIM,
         SPOTLIGHT_DIM,
+        MAIN_WAVEFORM,
+        MAIN_WAVEFORM_DIM,
+        MAIN_OUTSIDE_LOOP,
+        MAIN_SPRAY_BAND,
+        MAIN_SPRAY_BAND_DIM,
+        MAIN_CURVE_FILL,
     ] {
         assert!(luminance(color.rgb(Theme::Dark, 100)) <= 0.2);
     }
@@ -429,7 +486,7 @@ fn modulated_readback_changing_every_frame_never_triggers_the_readout() {
         app.render(&mut p);
         assert!(app.readout_target().is_none(), "frame {frame}");
     }
-    assert_eq!(count(&p, READOUT, AMBER), 0);
+    assert_eq!(count(&p, READOUT, VALUE_FOCUS), 0);
 }
 
 #[test]
@@ -453,7 +510,9 @@ fn engine_control_names_map_to_their_controls_or_to_nothing() {
         ("Voice 2 volume 0.80", setting("voice2_volume")),
         ("Voice 3: C#4", setting("voice3_pitch")),
         ("Part [2] volume [-3.0] dB", Some(LiveTarget::PartVolume(1))),
-        ("Voice 3 pitch ---", None),
+        // The engine's literal "Voice %d pitch ---": the readout shows the
+        // slider's actual pitch rather than a "---" notice beside it.
+        ("Voice 3 pitch ---", setting("voice3_pitch")),
         ("Part 2 volume ---", None),
         ("LFO1 MIDI Clock: 1/2", None),
         ("Scan MIDI clock: 3/2", None),
@@ -490,7 +549,7 @@ fn lfo_trace_thickens_into_the_band_by_readings_per_period() {
 }
 
 #[test]
-fn parts_view_does_not_repeat_the_focused_preset_in_the_status_bar() {
+fn parts_view_keeps_focused_identity_in_footer_and_row() {
     let (mut app, mut p) = app();
     let identity = Rect(16, 428, 260, 26);
     assert!(
@@ -501,11 +560,13 @@ fn parts_view_does_not_repeat_the_focused_preset_in_the_status_bar() {
     app.enabled = [true, true, false, false];
     app.part = 1;
     app.render(&mut p);
-    assert_eq!(count(&p, identity, INK), 0, "name only in the focused row");
-    assert_eq!(
-        count(&p, identity, BLUE),
-        0,
-        "number only in the focused row"
+    assert!(
+        count(&p, identity, INK) > 50,
+        "focused name remains in the new footer"
+    );
+    assert!(
+        count(&p, identity, BLUE) > 20,
+        "focused preset remains in the new footer"
     );
     assert!(
         // Two rows of 209 px: the focused second row starts at y = 214.
@@ -536,7 +597,7 @@ fn grain_size_readout_at_scan_endpoint_stays_visible_and_expires() {
     app.render(&mut p);
     assert!(app.readout_target().is_none());
     assert_eq!(count(&p, Rect(542, 198, 2, 16), AMBER), 0);
-    assert_eq!(count(&p, READOUT, AMBER), 0);
+    assert_eq!(count(&p, READOUT, VALUE_FOCUS), 0);
 }
 
 #[test]

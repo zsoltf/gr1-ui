@@ -87,8 +87,13 @@ impl App {
             .map_or(&self.macros_ui.assignment.input, |d| d.panel_input())
     }
     pub(super) fn assignment_context(&mut self) {
+        self.resonate_performance_context();
+        self.main_quick_context();
+        self.motion_context();
         self.performance_context();
+        self.rack_input_context();
         if self.nes_active() {
+            self.assignment_input().arm_section(0);
             self.assignment_input().arm(0);
             self.assignment_input().arm_lfos(0);
             return;
@@ -99,7 +104,6 @@ impl App {
         };
         let context = (self.in_patch_root()
             && self.patch_ui.page == patch_root::MACROS
-            && !self.patch_ui.on_strip
             && source < 4
             && self.enabled[self.part])
             .then_some(Context {
@@ -136,7 +140,7 @@ impl App {
         {
             self.seed_assignment_demo();
         }
-        for n in 0..Control::COUNT {
+        for n in 0..14 {
             let t = Control(n);
             let mut base = self.control_base(t);
             if n == 4 {
@@ -147,10 +151,35 @@ impl App {
             }
             self.assignment_input().goal(n, t.pickup_raw(base));
         }
+        let native = if let Some(d) = &self.device {
+            d.native_fader_goals()
+        } else {
+            std::array::from_fn(|n| {
+                let v = match n {
+                    0 => self.get("attack").max(0.).sqrt() / 10_f32.sqrt(),
+                    1 => self.get("decay").max(0.).sqrt() / 10_f32.sqrt(),
+                    2 => self.get("sustain") / 100.,
+                    3 => self.get("release").max(0.).sqrt() / 10_f32.sqrt(),
+                    4..=7 => (self.get(&format!("voice{}_pitch", n - 3)) / 127.).clamp(0., 1.),
+                    8..=11 => self.get(&format!("voice{}_volume", n - 7)) / 100.,
+                    _ => (self.volumes[n - 12] / 100.).max(0.).cbrt(),
+                };
+                Some(crate::panel::native_fader_raw(v))
+            })
+        };
+        for (n, raw) in native.into_iter().enumerate() {
+            self.assignment_input().goal(14 + n, raw.unwrap_or(-10000));
+        }
     }
     pub(super) fn assignment_invalidate(&mut self) {
+        self.main_face.quick_focus = None;
+        self.assignment_input().status_focus(false);
+        self.touch.fader_at = None;
         self.performance_invalidate();
-        self.assignment_input().cancel();
+        self.assignment_input().arm_section(0);
+        if !self.resonate_performance_active() {
+            self.assignment_input().cancel();
+        }
         self.assignment_input().arm(0);
         self.assignment_input().arm_lfos(0);
         self.macros_ui.assignment.lfo_context = None;
@@ -187,6 +216,11 @@ impl App {
         self.macros_ui.assignment.message = text;
         self.macros_ui.assignment.until = Instant::now() + Duration::from_secs(2);
     }
+    pub(super) fn assignment_exit(&mut self) {
+        if self.macros_ui.assignment.session.is_some() {
+            self.assignment_restore();
+        }
+    }
     fn assignment_restore(&mut self) {
         self.check_lfo_assignment_conflict();
         let gesture = self
@@ -220,7 +254,13 @@ impl App {
         self.macros_ui.assignment.consume_escape -= 1;
         true
     }
+    pub(super) fn expect_assignment_escape(&mut self) {
+        self.macros_ui.assignment.consume_escape += 1;
+    }
     pub(super) fn assignment_escape(&mut self) -> bool {
+        if self.cancel_resonate_performance() {
+            return true;
+        }
         if self.assignment_input().held() && self.assignment_input().held_button() == PERF {
             self.assignment_input().cancel();
             self.macros_ui.assignment.performance.session = None;
@@ -233,10 +273,20 @@ impl App {
         false
     }
     pub(super) fn poll_assignment(&mut self) {
+        self.main_quick_context();
+        let delta = self.assignment_input().take_status_encoder();
+        self.main_quick_turn(delta);
         let activity = self.assignment_input().pickup_activity();
         if activity != self.macros_ui.assignment.pickup_seen {
             self.macros_ui.assignment.pickup_seen = activity;
             self.macros_ui.assignment.pickup_at = Some(Instant::now());
+            if self
+                .assignment_input()
+                .active_pickup()
+                .is_some_and(|p| crate::panel::MACRO_FADERS.contains(&(p.pot as i32)))
+            {
+                self.touch.fader_at = Some(Instant::now());
+            }
         }
         self.assignment_context();
         self.check_lfo_assignment_conflict();
@@ -256,6 +306,8 @@ impl App {
                 self.macros_ui.assignment.session = None;
             }
             self.macros_ui.assignment.performance.session = None;
+            self.motion_restore_depth();
+            self.motion_ui.armed = None;
             while self.assignment_input().pop().is_some() {}
             self.assignment_input().cancel_gesture(gesture);
             self.assignment_message("Mapping stopped: input queue full".into());
@@ -263,6 +315,14 @@ impl App {
             return;
         }
         while let Some(report) = self.assignment_input().pop() {
+            if report.button == crate::panel::RESONATE_PERFORMANCE {
+                self.resonate_performance_report(report);
+                continue;
+            }
+            if report.button == crate::panel::RESONATOR {
+                self.contextual_report(report);
+                continue;
+            }
             if report.button == PERF {
                 self.performance_report(report);
                 continue;
@@ -273,6 +333,7 @@ impl App {
             self.assignment_report(report, context);
         }
         self.finish_assignment_batch();
+        self.poll_resonator_midi();
     }
     fn assignment_report(&mut self, r: Report, context: Context) {
         match r.kind {
@@ -357,6 +418,7 @@ impl App {
             .iter()
             .find(|route| route.target == Some(t))
             .copied();
+        self.rack_ui.mapping_target = Some(t);
         let (lo, hi, step) = t.range();
         let delta = (r.raw - r.origin) as f32 / 1000. * (hi - lo);
         let mut bank = self.assignment_bank().clone();
@@ -424,79 +486,7 @@ impl App {
         );
         Some((format!("Pickup {name}"), base, pickup))
     }
-    pub(super) fn draw_assignment(&self, p: &mut Painter) {
-        if self.fader_pickups().is_some() {
-            return; // The footer shows physical up/down guidance for all ADSR faders.
-        }
-        if self.assignment_input().held() && self.assignment_input().held_button() == PERF {
-            return; // Native return pickup is dormant while macro faders are active.
-        }
-        if self.assignment_input().held() && self.assignment_input().held_button() == PATCH {
-            p.fit_in(
-                Face::Bold,
-                16,
-                402,
-                18,
-                768,
-                &self.macros_ui.assignment.message,
-                AMBER,
-            );
-        } else if let Some(pickup) = self.assignment_input().pickup() {
-            let target = Control::from_pot(pickup.virtual_pot);
-            let label = target.map_or_else(
-                || {
-                    crate::panel::macro_fader(pickup.pot as i32)
-                        .map(|m| format!("{} slider", ["Attack", "Decay", "Sustain", "Release"][m]))
-                        .unwrap_or_else(|| format!("knob {}", pickup.pot + 1))
-                },
-                |t| t.name().into(),
-            );
-            super::pickup::draw_direction(p, pickup, Rect(16, 400, 22, 22));
-            p.fit_in(
-                Face::Bold,
-                46,
-                402,
-                18,
-                216,
-                &format!("Pickup {label}"),
-                AMBER,
-            );
-            if let Some(t) = target {
-                p.text_in(
-                    Face::Condensed,
-                    270,
-                    402,
-                    18,
-                    &format!("Base {}", t.text(self.control_base(t))),
-                    INK2,
-                );
-            }
-            let x =
-                |raw: i32| 532 + (((raw - 6) as f32 / 1000.).clamp(0., 1.) * 248.).round() as i32;
-            p.rect(Rect(532, 411, 248, 3), OUTLINE);
-            p.rect(Rect(x(pickup.goal) - 1, 406, 2, 12), INK);
-            p.disc(x(pickup.raw) as f32, 412., 3., AMBER);
-        } else if Instant::now() < self.macros_ui.assignment.until {
-            p.fit_in(
-                Face::Bold,
-                16,
-                402,
-                18,
-                768,
-                &self.macros_ui.assignment.message,
-                INK2,
-            );
-        } else {
-            p.text_in(
-                Face::Condensed,
-                16,
-                402,
-                18,
-                "Patch: toggle mapping    Perf: toggle macro sliders",
-                INK2,
-            );
-        }
-    }
+
     pub(super) fn draw_lfo_assignment(&self, p: &mut Painter) {
         self.draw_lfo_assignment_overlay(p);
     }
@@ -542,6 +532,9 @@ impl App {
                 self.poll_assignment();
                 return true;
             }
+        }
+        if self.motion_key(key, down, repeat, mods) {
+            return true;
         }
         let shortcut = match key {
             Keycode::LAlt | Keycode::RAlt if self.macros_ui.assignment.context.is_some() => {
@@ -655,7 +648,7 @@ impl App {
     }
     pub(super) fn seed_assignment_demo(&mut self) {
         self.macros_ui.assignment.demo_seeded = true;
-        for n in 0..Control::COUNT {
+        for n in 0..14 {
             if n == 13 {
                 continue;
             } // Shift+FX2 shares the ordinary Resonance knob.

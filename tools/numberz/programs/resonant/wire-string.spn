@@ -1,0 +1,49 @@
+; Original NumberZ DSP, based on standard filter recurrences, no imported example code.
+; Clock 32768 Hz; register arithmetic; normalized 9-bit POT endpoints.
+; Wire String: a damped comb/string loop, mono excitation and output.
+; POT0 delay512..128samples (~64..255 Hz, with filter-dependent tuning).
+; POT1 feedback.75...984375. POT2 brightness alpha.125..1.
+; Two-tap averaging and a5Hz DC blocker are inside the loop. Input gain1/64.
+mem string 513
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax REG20
+sof -0.01171875, 0.015625
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax REG21
+sof 0.234375, 0.75
+wrax REG21, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG22
+sof 0.875, 0.125
+wrax REG22, 0.0
+ldax REG20
+wrax ADDR_PTR, 0.0
+rmpa 0.5
+wrax REG0, 0.0
+or $000100
+rdax REG20, 1.0
+wrax ADDR_PTR, 0.0
+rmpa 0.5
+rdax REG0, 1.0
+rdax REG1, -1.0
+mulx REG22
+rdax REG1, 1.0
+wrax REG1, 1.0
+rdfx REG2, 0.0009765625
+wrhx REG2, -1.0
+wrax REG3, 1.0
+mulx REG21
+rdax ADCL, 0.0078125
+rdax ADCR, 0.0078125
+wra string, 0.0
+ldax REG3
+rdax REG3, 0.5
+wrax DACL, 1.0
+wrax DACR, 0.0

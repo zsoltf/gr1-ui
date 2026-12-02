@@ -19,6 +19,10 @@ pub const LFO1: i32 = 21;
 pub const LFO2: i32 = 22;
 pub const ESCAPE: i32 = 23;
 pub const SELECT: i32 = 18;
+pub const RESONATOR: i32 = 40;
+pub const RESONATE_PERFORMANCE: i32 = 41;
+pub const RESONATE_FADERS: [i32; 7] = [2, 1, 0, 3, 5, 6, 4];
+pub const RESONATOR_POTS: [i32; 6] = [11, 9, 8, 10, 13, 15];
 const UNKNOWN: i32 = -10000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,8 +120,16 @@ impl Pot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Control(pub usize);
 impl Control {
-    pub const COUNT: usize = crate::macros::Target::COUNT + 5;
+    pub const COUNT: usize = crate::macros::Target::NATIVE_COUNT + 21;
     pub fn from_pot(pot: i32) -> Option<Self> {
+        if let Some(n) = MACRO_FADERS.iter().position(|p| *p == pot) {
+            return Some(Self(14 + n));
+        }
+        for (start, offset) in [(33, 18), (58, 22), (68, 26)] {
+            if (start..start + 4).contains(&pot) {
+                return Some(Self(offset + (pot - start) as usize));
+            }
+        }
         crate::macros::Target::from_pot(pot)
             .map(|t| Self(t.0))
             .or_else(|| {
@@ -137,6 +149,14 @@ impl Control {
         (0..11).find(|d| Self::from_destination(*d) == self)
     }
     pub fn pot(self) -> i32 {
+        if self.0 >= 14 {
+            return match self.0 {
+                14..=17 => MACRO_FADERS[self.0 - 14],
+                18..=21 => 33 + (self.0 - 18) as i32,
+                22..=25 => 58 + (self.0 - 22) as i32,
+                _ => 68 + (self.0 - 26) as i32,
+            };
+        }
         if self.0 < 9 {
             crate::macros::Target(self.0).pot()
         } else {
@@ -144,6 +164,9 @@ impl Control {
         }
     }
     pub fn physical(self) -> usize {
+        if self.0 >= 14 {
+            return MACRO_FADERS[(self.0 - 14) % 4] as usize;
+        }
         match self.0 {
             6 => 12,
             7 => 14,
@@ -152,6 +175,26 @@ impl Control {
         }
     }
     pub fn id(self) -> &'static str {
+        if self.0 >= 14 {
+            return [
+                "attack",
+                "decay",
+                "sustain",
+                "release",
+                "voice1_pitch",
+                "voice2_pitch",
+                "voice3_pitch",
+                "voice4_pitch",
+                "voice1_volume",
+                "voice2_volume",
+                "voice3_volume",
+                "voice4_volume",
+                "part1_volume",
+                "part2_volume",
+                "part3_volume",
+                "part4_volume",
+            ][self.0 - 14];
+        }
         if self.0 < 9 {
             crate::macros::Target(self.0).id()
         } else {
@@ -159,6 +202,26 @@ impl Control {
         }
     }
     pub fn name(self) -> &'static str {
+        if self.0 >= 14 {
+            return [
+                "Attack",
+                "Decay",
+                "Sustain",
+                "Release",
+                "Voice 1 pitch",
+                "Voice 2 pitch",
+                "Voice 3 pitch",
+                "Voice 4 pitch",
+                "Voice 1 volume",
+                "Voice 2 volume",
+                "Voice 3 volume",
+                "Voice 4 volume",
+                "Part 1 volume",
+                "Part 2 volume",
+                "Part 3 volume",
+                "Part 4 volume",
+            ][self.0 - 14];
+        }
         if self.0 < 9 {
             crate::macros::Target(self.0).name()
         } else {
@@ -173,27 +236,40 @@ impl Control {
         }
     }
     pub fn pickup_raw(self, value: f32) -> i32 {
+        if self.0 >= 14 {
+            return native_fader_raw(value);
+        }
         if self.0 < 9 {
             return crate::macros::Target(self.0).pickup_raw(value);
         }
-        let x = if self.0 < 12 {
-            1. - value / 100.
-        } else {
-            (value.max(0.) / if self.0 == 13 { 1000. } else { 100. }).cbrt()
-        };
+        if self.0 < 12 {
+            return native_fader_raw(value / 100.);
+        }
+        let x = { (value.max(0.) / if self.0 == 13 { 1000. } else { 100. }).cbrt() };
         (6. + 1000. * x.clamp(0., 1.)).round() as i32
     }
     pub fn knob_value(self, raw: i32) -> f32 {
+        if self.0 >= 14 {
+            return native_fader_fraction(raw);
+        }
         if self.0 < 9 {
             return crate::macros::Target(self.0).knob_value(raw);
         }
         let x = (((raw - 6) as f32 * 1023. / 1000.).round()).clamp(0., 1023.) / 1023.;
         if self.0 < 12 {
-            100. * (1. - x)
+            100. * native_fader_fraction(raw)
         } else {
             (if self.0 == 13 { 1000. } else { 100. }) * x.powi(3)
         }
     }
+}
+/// Pinned phui ADC conversion: 1024/1014, with quantized reversed travel.
+pub fn native_fader_fraction(raw: i32) -> f32 {
+    let z = (((raw as f32 - 6.) as f64 * (1024_f64 / 1014.) + 0.5).trunc()).clamp(0., 1023.) as i32;
+    (1023 - z) as f32 * f32::from_bits(0x3a802008)
+}
+pub fn native_fader_raw(fraction: f32) -> i32 {
+    (6. + 1013.009765625_f64 * (1. - fraction.clamp(0., 1.) as f64)).round() as i32
 }
 /// Exactly one producer: the native handle_mcu_proto dispatch (or desktop keys).
 /// Exactly one consumer: the UI loop. Arm and pickup goals are UI-owned atomics;
@@ -204,6 +280,16 @@ pub struct Input {
     armed: AtomicU32,
     lfo_armed: AtomicU32,
     perf_armed: AtomicU32,
+    resonate_armed: AtomicU32,
+    /// Main's Patch capture has another module after the one shown: the
+    /// next Patch press advances (report kind 8) instead of ending it.
+    resonate_cycle: AtomicBool,
+    section: AtomicU32,
+    section_buttons: AtomicU32,
+    section_gesture: AtomicU32,
+    section_mask: AtomicU32,
+    section_absolute: AtomicU32,
+    section_capture_buttons: AtomicBool,
     held_button: AtomicI32,
     moved: AtomicBool,
     tap: AtomicI32,
@@ -220,6 +306,8 @@ pub struct Input {
     goals: [AtomicI32; Control::COUNT],
     pickup_activity: AtomicU32,
     last_pickup: AtomicI32,
+    pub status_focus: AtomicBool,
+    pub status_encoder: AtomicI32,
 }
 impl Default for Input {
     fn default() -> Self {
@@ -229,6 +317,14 @@ impl Default for Input {
             armed: AtomicU32::new(0),
             lfo_armed: AtomicU32::new(0),
             perf_armed: AtomicU32::new(0),
+            resonate_armed: AtomicU32::new(0),
+            resonate_cycle: AtomicBool::new(false),
+            section: AtomicU32::new(0),
+            section_buttons: AtomicU32::new(0),
+            section_gesture: AtomicU32::new(0),
+            section_mask: AtomicU32::new(0),
+            section_absolute: AtomicU32::new(0),
+            section_capture_buttons: AtomicBool::new(false),
             held_button: AtomicI32::new(PATCH),
             moved: AtomicBool::new(false),
             tap: AtomicI32::new(0),
@@ -245,6 +341,8 @@ impl Default for Input {
             goals: std::array::from_fn(|_| AtomicI32::new(UNKNOWN)),
             pickup_activity: AtomicU32::new(0),
             last_pickup: AtomicI32::new(-1),
+            status_focus: AtomicBool::new(false),
+            status_encoder: AtomicI32::new(0),
         }
     }
 }
@@ -256,6 +354,24 @@ pub struct Pickup {
     pub goal: i32,
 }
 impl Input {
+    pub fn arm_section(&self, token: u32) {
+        self.configure_section(
+            token,
+            RESONATOR_POTS.iter().fold(0, |mask, id| mask | (1 << id)),
+            token != 0,
+            0,
+        );
+    }
+    pub fn configure_section(&self, token: u32, mask: u32, buttons: bool, absolute: u32) {
+        self.section_absolute.store(absolute & mask, Release);
+        self.section_mask.store(mask, Release);
+        self.section_capture_buttons.store(buttons, Release);
+        self.section.store(token, Release);
+    }
+    pub fn raw(&self, pot: usize) -> Option<i32> {
+        let raw = self.pots.get(pot)?.raw.load(Relaxed);
+        (raw != UNKNOWN).then_some(raw)
+    }
     pub fn arm(&self, token: u32) {
         self.armed.store(token, Release);
     }
@@ -265,6 +381,14 @@ impl Input {
     pub fn arm_performance(&self, token: u32) {
         self.perf_armed.store(token, Release);
     }
+    pub fn arm_resonate_performance(&self, token: u32) {
+        self.resonate_armed.store(token, Release);
+    }
+    /// Whether the next Patch press in Main's capture advances to another
+    /// module rather than returning to Main.
+    pub fn set_resonate_cycle(&self, more: bool) {
+        self.resonate_cycle.store(more, Release);
+    }
     pub fn held_button(&self) -> i32 {
         self.held_button.load(Relaxed)
     }
@@ -273,7 +397,9 @@ impl Input {
         (id != 0).then_some(id)
     }
     fn armed_for(&self, button: i32) -> u32 {
-        if button == PATCH {
+        if button == RESONATE_PERFORMANCE {
+            self.resonate_armed.load(Acquire)
+        } else if button == PATCH {
             self.armed.load(Acquire)
         } else if button == PERF {
             self.perf_armed.load(Acquire)
@@ -283,14 +409,17 @@ impl Input {
     }
     pub fn held(&self) -> bool {
         self.held.load(Acquire)
-            && (!matches!(self.held_button(), PATCH | PERF)
+            && (!matches!(self.held_button(), PATCH | PERF | RESONATE_PERFORMANCE)
                 || (!self.canceled(self.gesture.load(Acquire))
                     && self.token.load(Relaxed) == self.armed_for(self.held_button())))
     }
     // Only the MCU producer clears capture. The UI can invalidate a Perf
     // session without waiting for a release edge (which this button lacks).
     fn finish_stale_toggle(&self) {
-        if self.held.load(Relaxed) && matches!(self.held_button(), PATCH | PERF) && !self.held() {
+        if self.held.load(Relaxed)
+            && matches!(self.held_button(), PATCH | PERF | RESONATE_PERFORMANCE)
+            && !self.held()
+        {
             self.push(self.report(3));
             self.held.store(false, Release);
         }
@@ -319,7 +448,14 @@ impl Input {
         let head = self.head.load(Relaxed);
         if head.wrapping_sub(self.tail.load(Acquire)) >= CAPACITY {
             self.cancel_producer();
-            self.overflow.store(r.gesture, Release);
+            self.overflow.store(
+                if r.button == RESONATOR {
+                    r.token
+                } else {
+                    r.gesture
+                },
+                Release,
+            );
             return;
         }
         self.queue[(head % CAPACITY) as usize].store(r);
@@ -378,6 +514,63 @@ impl Input {
             self.game.entry.store(true, Release);
             return true;
         }
+        // One capture owner serves both performance modes. Resolve the Main
+        // Patch gesture before any following ADC report can reach native roles.
+        let id = if id == PATCH && !shift && self.resonate_armed.load(Acquire) != 0 {
+            RESONATE_PERFORMANCE
+        } else {
+            id
+        };
+        if down
+            && self.held()
+            && matches!(self.held_button(), PERF | RESONATE_PERFORMANCE)
+            && matches!(id, PERF | RESONATE_PERFORMANCE)
+            && id != self.held_button()
+            && !shift
+            && self.armed_for(id) != 0
+        {
+            self.push(self.report(3));
+            self.held.store(false, Release);
+        }
+        // Context-owned section buttons never reach native DEST/Patch handling.
+        let section_bit = match id {
+            PATCH => 1,
+            LFO1 => 2,
+            LFO2 => 4,
+            _ => 0,
+        };
+        let section = self.section.load(Acquire);
+        let captured_release = !down
+            && section_bit != 0
+            && self.section_buttons.fetch_and(!section_bit, AcqRel) & section_bit != 0;
+        if captured_release
+            || (section != 0
+                && self.section_capture_buttons.load(Acquire)
+                && section_bit != 0
+                && !shift
+                && (!self.held() || self.held_button() != PERF))
+        {
+            if down {
+                self.section_buttons.fetch_or(section_bit, Release);
+                if matches!(id, LFO1 | LFO2) {
+                    self.section_gesture.fetch_add(1, AcqRel);
+                }
+            }
+            self.push(Report {
+                gesture: if matches!(id, LFO1 | LFO2) {
+                    self.section_gesture.load(Acquire)
+                } else {
+                    0
+                },
+                kind: 7,
+                button: RESONATOR,
+                token: section,
+                pot: id,
+                raw: i32::from(down),
+                ..Report::default()
+            });
+            return true;
+        }
         let owner = self.held_button.load(Relaxed);
         if self.held.load(Relaxed) {
             if owner == PATCH && id == SELECT && !shift && self.held() {
@@ -387,9 +580,19 @@ impl Input {
                 return true;
             }
             if id == owner {
+                // Main's Patch capture steps through the modules that play;
+                // the press after the last one ends it.
+                if owner == RESONATE_PERFORMANCE
+                    && down
+                    && self.held()
+                    && self.resonate_cycle.load(Acquire)
+                {
+                    self.push(self.report(8));
+                    return true;
+                }
                 // PATCH/PERF/SAMPLE emit presses only in the stock MCU.
                 // Patch/Perf toggle; LFO buttons retain real hold/release.
-                let toggle = matches!(owner, PATCH | PERF);
+                let toggle = matches!(owner, PATCH | PERF | RESONATE_PERFORMANCE);
                 if (toggle && down) || (!toggle && !down) {
                     self.push(self.report(3));
                     self.held.store(false, Release);
@@ -404,18 +607,20 @@ impl Input {
                 return true;
             }
             // Shift can select alternate physical functions during LFO learn.
-            if down && !(id == 11 && matches!(owner, LFO1 | LFO2)) {
+            let keep_resonate =
+                owner == RESONATE_PERFORMANCE && (matches!(id, 0..=7 | 11 | 14 | 15 | 24..=28));
+            if down && !keep_resonate && !(id == 11 && matches!(owner, LFO1 | LFO2)) {
                 let mut r = self.report(4);
                 r.pot = id;
                 self.push(r);
                 self.cancel_producer();
-                if matches!(owner, PATCH | PERF) {
+                if matches!(owner, PATCH | PERF | RESONATE_PERFORMANCE) {
                     self.held.store(false, Release);
                 }
             }
             return false;
         }
-        if matches!(id, PATCH | PERF | LFO1 | LFO2) {
+        if matches!(id, PATCH | PERF | LFO1 | LFO2 | RESONATE_PERFORMANCE) {
             let token = self.armed_for(id);
             if down
                 && token != 0
@@ -451,7 +656,11 @@ impl Input {
     pub fn assignment_pot(&self, physical: i32, virtual_pot: i32) -> i32 {
         // The Position fader normally serves the menu slider on screen 4.
         // While explicitly assigning, it names Position instead.
-        if self.held() && self.held_button() != PERF && physical == 21 && virtual_pot == 62 {
+        if self.held()
+            && !matches!(self.held_button(), PERF | RESONATE_PERFORMANCE)
+            && physical == 21
+            && virtual_pot == 62
+        {
             21
         } else {
             virtual_pot
@@ -460,6 +669,7 @@ impl Input {
     pub fn needs_map(&self, id: i32) -> bool {
         self.game.active.load(Acquire)
             || self.held()
+            || self.section.load(Acquire) != 0
             || usize::try_from(id)
                 .ok()
                 .and_then(|i| self.pots.get(i))
@@ -477,8 +687,53 @@ impl Input {
             return if self.held() { None } else { Some(raw) };
         };
         let previous = p.raw.swap(raw, Relaxed);
+        let section = self.section.load(Acquire);
+        if section != 0
+            && self.section_mask.load(Acquire) & (1 << id) != 0
+            && (!self.held() || (self.held_button() == PERF && macro_fader(id).is_none()))
+        {
+            for word in &p.ready {
+                word.store(0, Relaxed);
+            }
+            p.displaced.store(true, Relaxed);
+            if p.pickup.load(Relaxed) == 0 {
+                p.fallback
+                    .store(if previous == UNKNOWN { raw } else { previous }, Relaxed);
+            }
+            p.pickup.store(virtual_pot + 2, Release);
+            p.previous_goal
+                .store(self.pickup_goal(p, virtual_pot), Relaxed);
+            // An immediate absolute binding needs no previous position. Relative
+            // routing knobs still use their first report only as a reference.
+            if previous != raw
+                && (previous != UNKNOWN || self.section_absolute.load(Acquire) & (1 << id) != 0)
+            {
+                self.push(Report {
+                    kind: 6,
+                    gesture: if self.section_buttons.load(Acquire) & 6 != 0 {
+                        self.section_gesture.load(Acquire)
+                    } else {
+                        0
+                    },
+                    button: RESONATOR,
+                    token: section,
+                    pot: id,
+                    virtual_pot,
+                    raw,
+                    origin: previous,
+                    ..Report::default()
+                });
+            }
+            return None;
+        }
         if self.game.active.load(Acquire) && !(id == 7 && virtual_pot == 7) {
-            if id == 21 {
+            if self.game.sound_tool.load(Acquire) {
+                if raw != previous {
+                    if let Some(n) = RESONATE_FADERS.iter().position(|p| *p == id) {
+                        self.game.sound_faders[n].store(raw, Release);
+                    }
+                }
+            } else if id == 21 {
                 self.game.slider(raw);
             }
             if raw != previous {
@@ -499,7 +754,13 @@ impl Input {
             }
             return None;
         }
-        if self.held.load(Relaxed) && (self.held_button() != PERF || macro_fader(id).is_some()) {
+        if self.held.load(Relaxed)
+            && match self.held_button() {
+                PERF => macro_fader(id).is_some(),
+                RESONATE_PERFORMANCE => RESONATE_FADERS.contains(&id),
+                _ => true,
+            }
+        {
             if raw == previous {
                 return None;
             }
@@ -614,6 +875,14 @@ impl Input {
             raw: p.raw.load(Relaxed),
             goal: self.pickup_goal(p, v - 2),
         })
+    }
+    pub fn status_focus(&self, active: bool) {
+        if self.status_focus.swap(active, AcqRel) != active {
+            self.status_encoder.store(0, Release);
+        }
+    }
+    pub fn take_status_encoder(&self) -> i32 {
+        self.status_encoder.swap(0, AcqRel)
     }
     pub fn pickup_activity(&self) -> u32 {
         self.pickup_activity.load(Acquire)
@@ -961,5 +1230,37 @@ mod tests {
         }
         writer.join().unwrap();
         assert!(input.take_overflow().is_none());
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+    #[test]
+    fn section_capture_gates_native_knobs_and_returns_through_pickup_without_stealing_parts() {
+        let input = Input::default();
+        let id = RESONATOR_POTS[0];
+        input.goal(Control::from_pot(id).unwrap().0, 506);
+        assert_eq!(input.pot(id, id, 506), Some(506));
+        input.arm_section(17);
+        assert!(input.button(LFO1, true, false));
+        assert!(input.button(LFO1, false, false));
+        assert!(!input.button(1, true, true), "part buttons stay native");
+        assert_eq!(input.pot(id, id, 706), None);
+        assert_eq!(input.pot(7, 7, 800), Some(800), "master remains native");
+        let reports = std::iter::from_fn(|| input.pop()).collect::<Vec<_>>();
+        assert_eq!(
+            reports.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [7, 7, 6]
+        );
+        assert_eq!(
+            (reports[2].token, reports[2].origin, reports[2].raw),
+            (17, 506, 706)
+        );
+        input.arm_section(0);
+        assert_eq!(input.pot(id, id, 600), None);
+        assert_eq!(input.pot(id, id, 506), None);
+        assert_eq!(input.pot(id, id, 505), Some(505));
+        assert!(!input.button(PATCH, true, false));
     }
 }

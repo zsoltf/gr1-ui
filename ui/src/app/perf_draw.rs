@@ -1,37 +1,42 @@
 //! Draws the panel interface from shared components.
-use super::components::{self, Glyph, ListRow, SheetLine};
+use super::components::{self, SheetLine};
 use super::perf_pages::SlotRow;
 use super::perf_root::*;
+use super::rack::*;
 use super::*;
 
-/// Free space below which Disk free turns red.
-const LOW_DISK: u64 = 256_000_000;
-const SYSTEM_TOP: i32 = 52;
-const SECTION_ROW: i32 = 32;
-const FIELD_ROW: i32 = 40;
-
 impl App {
+    /// The Performances page's header: the working performance's slot, or
+    /// "imported" when it came from outside the user slots.
+    pub(super) fn perf_working_caption(&self) -> String {
+        if self.imported_working() {
+            "Working: imported".to_string()
+        } else {
+            format!(
+                "Working: {:02} {}{}",
+                self.performance_slot + 1,
+                self.performance,
+                if self.working_unsaved() {
+                    " · unsaved"
+                } else {
+                    ""
+                }
+            )
+        }
+    }
     pub(super) fn draw_perf_root(&mut self, p: &mut Painter) {
         let right = match self.perf.page {
-            PERFORMANCES => {
-                if self.imported_working() {
-                    "Working: from USB or Factory".to_string()
-                } else {
-                    format!(
-                        "Working: {:02} {}",
-                        self.performance_slot + 1,
-                        self.performance
-                    )
-                }
-            }
+            PERFORMANCES => self.perf_working_caption(),
             PRESETS => match self.copy_arm {
                 Some(copy) => format!("Copy {:02} to", copy.from + 1),
                 None => format!("Focused part {}", self.part + 1),
             },
-            SYSTEM => "Firmware 3.4.4".into(),
+            SYSTEM => self.phoenix_version(),
             _ => String::new(),
         };
         self.perf_header(p, &right);
+        // A sheet or confirmation takes the selection from the page below.
+        p.hide_focus = !self.perf.layers.is_empty();
         match self.perf.page {
             PERFORMANCES => self.draw_performances(p),
             PRESETS => self.draw_presets(p),
@@ -39,6 +44,7 @@ impl App {
             FILES => self.draw_files(p),
             _ => self.draw_system(p),
         }
+        p.hide_focus = false;
         self.draw_perf_layers(p);
         // The shared menu status bar: identity, the live strip and a moved
         // knob's readout or a notice, as in the Patch and Sample roots.
@@ -78,58 +84,68 @@ impl App {
     fn draw_performances(&mut self, p: &mut Painter) {
         let rows = self.perf_slot_rows();
         let used = (0..50).filter(|i| !self.slot_name(*i).1).count();
-        self.perf_subheader(p, "User slots", &format!("{used} saved"), INK3);
-        let second = match rows.get(self.perf.slots.focus) {
-            Some(SlotRow::Slot(slot)) => {
-                let (_, empty) = self.slot_name(*slot);
-                if empty {
-                    "Empty slot".to_string()
-                } else {
-                    let (saved, count) = self.perf_slot_info(*slot);
-                    let mut text = format!("{saved}     {count} presets");
-                    if self.is_working_slot(*slot) && self.patches.iter().any(|p| p.dirty) {
-                        text += "     unsaved changes";
-                    }
-                    text
-                }
+        self.perf_subheader(p, "User slots", &format!("{used} saved"), INK2);
+        for (n, row) in rows.iter().enumerate().skip(self.perf.slots.top).take(9) {
+            let y = 84 + (n - self.perf.slots.top) as i32 * 37;
+            let r = Rect(16, y, 768, 36);
+            p.rect(r, if n % 2 == 0 { PLATE } else { BACKGROUND });
+            let focus = n == self.perf.slots.focus && !self.perf.strip;
+            if focus {
+                p.rect(r, RAISED);
+                brackets(p, r, VALUE_FOCUS);
             }
-            _ => "Save it to a user slot to keep it".to_string(),
-        };
-        let names: Vec<(String, bool)> = (0..50).map(|i| self.slot_name(i)).collect();
-        let mut cursor = self.perf.slots;
-        if self.perf.strip {
-            // Focus is on the page strip; the list shows no focused row.
-            cursor.focus = usize::MAX;
-        }
-        components::draw_list(p, cursor, rows.len(), None, |i, focused| {
-            let (glyph, label, current, dim) = match rows[i] {
-                SlotRow::Imported => (Glyph::Document, "Working".to_string(), true, false),
+            match row {
+                SlotRow::Imported => {
+                    p.text(32, y + 4, 20, "Working: imported", INK);
+                }
                 SlotRow::Slot(slot) => {
-                    let (name, empty) = &names[slot];
-                    (
-                        Glyph::Number(slot + 1),
-                        if *empty { "Empty".into() } else { name.clone() },
-                        self.is_working_slot(slot),
-                        *empty,
-                    )
+                    let (name, empty) = self.slot_name(*slot);
+                    p.text_in(
+                        Face::Condensed,
+                        32,
+                        y + 4,
+                        20,
+                        &format!("{:02}", slot + 1),
+                        INK3,
+                    );
+                    p.fit_in(
+                        Face::Condensed,
+                        70,
+                        y + 4,
+                        20,
+                        360,
+                        if empty { "Empty" } else { &name },
+                        if focus {
+                            VALUE_FOCUS
+                        } else if empty {
+                            INK3
+                        } else {
+                            INK
+                        },
+                    );
+                    if self.is_working_slot(*slot) {
+                        led(p, 222., (y + 16) as f32, 1., BLUE, 3.5);
+                        p.text(232, y + 7, 13, "Current", BLUE);
+                        for part in 0..4 {
+                            p.rect(
+                                Rect(458 + part as i32 * 16, y + 10, 12, 14),
+                                if self.enabled[part] { BLUE } else { TRACK },
+                            );
+                        }
+                    }
+                    if !empty {
+                        let (date, _) = self.perf_slot_info(*slot);
+                        p.fit_in(Face::Condensed, 528, y + 7, 16, 142, &date, INK2);
+                    }
+                    if focus {
+                        if !empty {
+                            legend(p, 676, y + 6, "Load");
+                        }
+                        legend(p, 734, y + 6, "Save");
+                    }
                 }
-            };
-            ListRow {
-                glyph,
-                label,
-                right: String::new(),
-                second: if focused {
-                    second.clone()
-                } else {
-                    String::new()
-                },
-                current,
-                dim,
-                keycap: None,
-                check: None,
-                press: None,
             }
-        });
+        }
     }
 
     // ----- Presets  -----
@@ -150,9 +166,10 @@ impl App {
             let r = cell_rect(cell);
             let focused = cell == self.perf.cell && !self.perf.strip;
             let copying = self.copy_arm.is_some_and(|c| c.from == cell);
-            p.round_rect(r, 4, if focused { BLUE } else { WELL });
+            // Focus is the shared orange brackets, as on every other page.
+            p.round_rect(r, 4, if focused { RAISED } else { WELL });
             if focused {
-                p.round_rect(Rect(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4), 3, RAISED);
+                super::rack::brackets(p, Rect(r.0 - 3, r.1 - 3, r.2 + 6, r.3 + 6), VALUE_FOCUS);
             }
             if copying {
                 // The armed source: an amber frame (the Copy chip names it).
@@ -233,34 +250,23 @@ impl App {
             p.rect(Rect(r.0, center, r.2, 1), INK3);
             return;
         }
+        #[cfg(test)]
+        if parts_probe::fixture_wave(p, r, slot, tone) {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(columns) = self
+            .fixture_waves
+            .as_ref()
+            .and_then(|waves| waves.get(slot))
+        {
+            native_mini_wave(p, r, columns, !columns.is_empty(), tone);
+            return;
+        }
         match &self.device {
             Some(d) => {
                 let w = &d.display.waves[slot];
-                if w.frames <= 0 || w.columns.is_empty() {
-                    p.rect(Rect(r.0, center, r.2, 1), INK3);
-                    return;
-                }
-                let n = w.columns.len();
-                let half = r.3 as f32 / 2.;
-                for x in 0..r.2 {
-                    let a = x as usize * n / r.2 as usize;
-                    let b = ((x as usize + 1) * n / r.2 as usize).max(a + 1).min(n);
-                    let (lo, hi) = w.columns[a..b]
-                        .iter()
-                        .filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
-                        .fold((f32::NAN, f32::NAN), |(lo, hi), (a, b)| {
-                            (lo.min(a.min(*b)), hi.max(a.max(*b)))
-                        });
-                    if !lo.is_finite() {
-                        continue;
-                    }
-                    let top = (center as f32 - (hi - 0.5) * 2. * half).round() as i32;
-                    let bottom = (center as f32 - (lo - 0.5) * 2. * half).round() as i32;
-                    p.rect(
-                        Rect(r.0 + x, top.min(bottom), 1, (bottom - top).abs() + 1),
-                        tone,
-                    );
-                }
+                native_mini_wave(p, r, &w.columns, w.frames > 0, tone);
             }
             None => {
                 let sample = &self.patches[slot].sample;
@@ -276,376 +282,517 @@ impl App {
     // ----- Parts  -----
 
     fn draw_parts(&mut self, p: &mut Painter) {
-        let grab = self.perf.grab;
-        // The four multitimbral setups (manual p.87).
-        let multi_focused = self.perf.part_row == 0 && !self.perf.strip;
-        if multi_focused {
-            p.round_rect(Rect(8, 50, 776, 42), 3, RAISED);
-            p.rect(Rect(8, 50, 3, 42), BLUE);
+        p.text(16, 54, 16, "Multi", INK2);
+        let shown = self
+            .perf
+            .grab
+            .filter(|g| g.field == Field::Multi)
+            .map_or(self.snapshot, |g| g.value as usize);
+        for n in 0..4 {
+            let r = Rect(72 + n as i32 * 46, 52, 38, 28);
+            p.round_rect(r, 3, if n == self.snapshot { BLUE_WASH } else { CAP });
+            p.outline(
+                r,
+                1,
+                if n == shown && shown != self.snapshot {
+                    VALUE_FOCUS
+                } else {
+                    OUTLINE
+                },
+            );
+            center(p, (r.0 + 19) as f32, 55., 16, &format!("{}", n + 1), INK2);
         }
-        p.text_in(Face::Condensed, 24, 60, 16, "Multi", INK2);
-        let shown = match grab {
-            Some(g) if g.field == Field::Multi => g.value as usize,
-            _ => self.snapshot,
-        };
-        let grabbed = grab.is_some_and(|g| g.field == Field::Multi);
-        for i in 0..4 {
-            let r = Rect(80 + i as i32 * 44, 56, 36, 30);
-            if i == shown && grabbed {
-                p.round_rect(r, 3, AMBER);
-                p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 2, AMBER_WASH);
-                let label = (i + 1).to_string();
-                let w = p.width_in(Face::Bold, &label, 16).round() as i32;
-                p.text_in(Face::Bold, r.0 + (36 - w) / 2, r.1 + 4, 16, &label, AMBER);
-            } else {
-                components::chip(p, r, &(i + 1).to_string(), i == self.snapshot);
-            }
+        if self.perf.part_row == 0 && !self.perf.strip {
+            brackets(p, Rect(66, 47, 194, 38), VALUE_FOCUS);
+        }
+        if self.get("adsr_mode") == 2. {
+            p.text_right(
+                Face::Condensed,
+                784,
+                54,
+                16,
+                "ADSR faders: part volume",
+                INK2,
+            );
         }
         for part in 0..4 {
-            self.draw_part_row(p, part);
+            p.group(400 + part as u64, |p| self.draw_part_row(p, part));
         }
     }
     fn draw_part_row(&mut self, p: &mut Painter, part: usize) {
-        let y = 100 + part as i32 * 80;
-        let row_focused = self.perf.part_row == part + 1 && !self.perf.strip;
-        let inside = if row_focused { self.perf.inside } else { None };
-        let grab = self.perf.grab;
-        if row_focused {
-            p.round_rect(Rect(8, y, 776, 76), 3, RAISED);
-            p.rect(Rect(8, y, 3, 76), BLUE);
+        let x = 16 + part as i32 * 196;
+        let r = Rect(x, 90, 180, 328);
+        // The four replaceable slots retain 944,640 RGBA bytes in total.
+        // Focus is deliberately outside: moving into/through a card never
+        // invalidates its expensive dimmed body or hides navigation feedback.
+        let version = self.part_card_version(part, r);
+        #[cfg(test)]
+        let uncached = p.bypass_aa_cache;
+        #[cfg(not(test))]
+        let uncached = false;
+        if let Some(version) = version.filter(|_| !uncached) {
+            p.layer_version(&format!("perf-part-{part}"), &version, r, |p| {
+                self.draw_part_card(p, part);
+            });
+        } else {
+            self.draw_part_card(p, part);
         }
-        let on = self.enabled[part];
-        let slot = self.parts[part];
-        let ink = if on { INK } else { INK3 };
-        let ink2 = if on { INK2 } else { INK3 };
-        p.text_in(
-            Face::Bold,
-            24,
-            y + 22,
-            28,
-            &(part + 1).to_string(),
-            if row_focused && on { BLUE } else { ink },
-        );
-        // The fields inside the row, each boxed while focused or grabbed.
-        let boxes = [
-            Rect(58, y + 16, 50, 44),
-            Rect(112, y + 8, 264, 60),
-            Rect(584, y + 12, 116, 52),
-            Rect(708, y + 16, 74, 44),
-        ];
-        for (index, r) in boxes.iter().enumerate() {
-            let field = part_field(part, index);
-            let grabbed = grab.is_some_and(|g| g.field == field);
-            if grabbed {
-                p.round_rect(*r, 4, AMBER);
-                p.round_rect(Rect(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4), 3, AMBER_WASH);
-            } else if inside == Some(index) {
-                p.round_rect(*r, 4, BLUE);
-                p.round_rect(Rect(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4), 3, RAISED);
+        #[cfg(test)]
+        let _focus_scope = parts_probe::measure(4);
+        let focus = self.perf.part_row == part + 1 && !self.perf.strip;
+        if focus {
+            // The part holds the focused field: its corners stay open while
+            // that field is edited, so only the field closes into a frame.
+            if self.perf.inside.is_some() {
+                corner_brackets(p, r, VALUE_FOCUS);
+            } else {
+                brackets(p, r, VALUE_FOCUS);
+            }
+            if let Some(inner) = self.perf.inside {
+                let inner = match inner {
+                    0 => Rect(x + 50, 100, 60, 30),
+                    1 => Rect(x + 10, 138, 160, 48),
+                    2 => Rect(x + 54, 266, 72, 142),
+                    _ => Rect(x + 110, 100, 60, 30),
+                };
+                brackets(p, inner, VALUE_FOCUS);
             }
         }
-        p.text_in(
-            Face::Condensed,
-            66,
-            y + 26,
-            20,
-            if on { "On" } else { "Off" },
-            if on { BLUE } else { INK3 },
+    }
+
+    fn part_card_version(&self, part: usize, card: Rect) -> Option<String> {
+        let slot = self.parts[part];
+        let value = self
+            .perf
+            .grab
+            .filter(|g| g.field == Field::PartLevel(part))
+            .map_or(self.volumes[part], |g| g.value);
+        let physical = self.context_physical(super::rack_input::Binding::Part(part));
+        let mut key = format!(
+            "{slot}:{}:{}:{}:{}:{:?}:{}:{:?}:{:?}:",
+            part == self.part,
+            self.enabled[part],
+            self.perf_field_value(Field::PartChannel(part)).to_bits(),
+            value.to_bits(),
+            physical.map(f32::to_bits),
+            self.get("adsr_mode") == 2.,
+            self.patches[slot].name,
+            self.patches[slot].sample
         );
-        let preset_grab = grab.filter(|g| g.field == Field::PartPreset(part));
-        let shown = preset_grab.map_or(slot, |g| g.value as usize);
-        let name = format!("{:02}  {}", shown + 1, self.patches[shown].name);
-        let preset_color = if preset_grab.is_some() { AMBER } else { ink };
-        if preset_grab.is_some() {
-            p.fit_in(
-                Face::Bold,
-                122,
-                y + 16,
-                20,
-                244,
-                &format!("\u{2039} {name} \u{203a}"),
-                preset_color,
-            );
-        } else {
-            p.fit_in(Face::Condensed, 122, y + 16, 20, 244, &name, preset_color);
+        // Focus changes recolor only this retained card; idle reuse is unchanged.
+        key.push_str(&format!(
+            ":{:?}",
+            self.perf
+                .grab
+                .filter(|g| g.field == Field::PartPreset(part))
+                .map(|g| g.value.to_bits())
+        ));
+        key.push_str(&format!(
+            ":{:?}",
+            if !self.perf.strip && self.perf.part_row == part + 1 {
+                self.perf.inside
+            } else {
+                None
+            }
+        ));
+        let r = Rect(card.0 + 14, 200, 152, 54);
+        #[cfg(test)]
+        if let Some(wave) = parts_probe::wave_version(r, slot, card) {
+            key.push_str(&wave?);
+            return Some(key);
         }
+        if let Some(d) = &self.device {
+            let w = &d.display.waves[slot];
+            key.push_str(&native_mini_wave_version(
+                r,
+                &w.columns,
+                w.frames > 0,
+                card,
+            )?);
+        }
+        // Desktop waveforms are a pure function of the sample name above.
+        Some(key)
+    }
+
+    fn draw_part_card(&mut self, p: &mut Painter, part: usize) {
+        #[cfg(test)]
+        let mut stage = parts_probe::measure(0);
+        let x = 16 + part as i32 * 196;
+        let r = Rect(x, 90, 180, 328);
+        plate(p, r, "", None);
+        let slot = self.parts[part];
+        let selected = if !self.perf.strip && self.perf.part_row == part + 1 {
+            self.perf.inside
+        } else {
+            None
+        };
+        p.disc_aa(
+            (x + 30) as f32,
+            120.,
+            15.,
+            if part == self.part { BLUE } else { INK2 },
+        );
+        center(
+            p,
+            (x + 30) as f32,
+            107.,
+            20,
+            &format!("{}", part + 1),
+            BACKGROUND,
+        );
+        led(
+            p,
+            (x + 60) as f32,
+            116.,
+            f32::from(self.enabled[part]),
+            BLUE,
+            4.,
+        );
+        p.text(
+            x + 76,
+            104,
+            16,
+            if self.enabled[part] { "On" } else { "Off" },
+            if selected == Some(0) {
+                VALUE_FOCUS
+            } else {
+                INK2
+            },
+        );
+        let channel = self.perf_field_value(Field::PartChannel(part));
+        p.text_right(
+            Face::Condensed,
+            x + 166,
+            104,
+            16,
+            &format!("Ch {:.0}", channel),
+            if selected == Some(3) {
+                VALUE_FOCUS
+            } else {
+                INK2
+            },
+        );
         p.fit_in(
             Face::Condensed,
-            122,
-            y + 42,
-            16,
-            244,
-            &self.patches[shown].sample,
-            ink2,
-        );
-        let sample = &self.patches[shown].sample;
-        let empty = sample.is_empty()
-            || sample.eq_ignore_ascii_case("empty.wav")
-            || sample == "Empty sample.wav";
-        p.rect(Rect(388, y + 14, 186, 48), WELL);
-        self.mini_wave(p, Rect(390, y + 16, 182, 44), shown, empty, on);
-        // Level.
-        let level_grab = grab.filter(|g| g.field == Field::PartLevel(part));
-        let level = level_grab.map_or(self.volumes[part], |g| g.value);
-        let level_color = if level_grab.is_some() { AMBER } else { ink };
-        p.text_in(
-            if level_grab.is_some() {
-                Face::Bold
+            x + 14,
+            144,
+            18,
+            156,
+            &if let Some(draft) = self
+                .perf
+                .grab
+                .filter(|g| g.field == Field::PartPreset(part))
+            {
+                let chosen = draft.value as usize;
+                format!("< {:02} {} >", chosen + 1, self.patches[chosen].name)
             } else {
-                Face::Regular
+                format!("{:02} {}", slot + 1, self.patches[slot].name)
             },
-            594,
-            y + 18,
-            22,
-            &format!("{level:.0}%"),
-            level_color,
-        );
-        p.rect(Rect(594, y + 48, 96, 5), OUTLINE);
-        p.rect(
-            Rect(594, y + 48, (96. * level / 100.).round() as i32, 5),
-            if level_grab.is_some() {
-                AMBER
-            } else if on {
-                BLUE
+            if selected == Some(1) {
+                VALUE_FOCUS
             } else {
-                INK3
+                INK
             },
         );
-        if let Some(g) = level_grab {
-            p.rect(
-                Rect(
-                    594 + (96. * g.original / 100.).round() as i32,
-                    y + 45,
-                    1,
-                    11,
-                ),
-                INK,
-            );
+        p.fit_in(
+            Face::Condensed,
+            x + 14,
+            168,
+            13,
+            152,
+            &self.patches[slot].sample,
+            INK2,
+        );
+        #[cfg(test)]
+        {
+            drop(stage);
+            stage = parts_probe::measure(1);
         }
-        // MIDI channel; Off disables MIDI for the part (manual p.66).
-        let channel_grab = grab.filter(|g| g.field == Field::PartChannel(part));
-        let channel = channel_grab.map_or(self.get(&format!("midi{}", part + 1)), |g| g.value);
-        let text = self.perf_field_text(Field::PartChannel(part), channel);
-        p.text_right(
-            if channel_grab.is_some() {
-                Face::Bold
+        self.mini_wave(p, Rect(x + 14, 200, 152, 54), slot, false, true);
+        #[cfg(test)]
+        {
+            drop(stage);
+            stage = parts_probe::measure(2);
+        }
+        let value = self
+            .perf
+            .grab
+            .filter(|g| g.field == Field::PartLevel(part))
+            .map_or(self.volumes[part], |g| g.value);
+        fader(
+            p,
+            (x + 90) as f32,
+            282.,
+            94.,
+            value / 100.,
+            None,
+            self.context_physical(super::rack_input::Binding::Part(part)),
+            if self.get("adsr_mode") == 2. {
+                ["A", "D", "S", "R"][part]
             } else {
-                Face::Condensed
+                ""
             },
-            774,
-            y + 26,
-            20,
-            &text,
-            if channel_grab.is_some() {
-                AMBER
-            } else if channel < 0.5 {
-                INK3
+            &format!("{value:.0}%"),
+            INK,
+            if selected == Some(2) {
+                VALUE_FOCUS
             } else {
-                ink
+                INK
             },
         );
+        #[cfg(test)]
+        {
+            drop(stage);
+            stage = parts_probe::measure(3);
+        }
+        if !self.enabled[part] {
+            p.dim(r, 0.75);
+        }
+        #[cfg(test)]
+        {
+            drop(stage);
+            // End the body scopes before focus is drawn over the retained pixels.
+        }
     }
 
     // ----- Files  -----
 
     fn draw_files(&mut self, p: &mut Painter) {
         self.perf_files_relist();
-        let files = &self.perf.files;
-        let left = if files.at_locations {
-            "Locations".to_string()
+        let f = &self.perf.files;
+        let title = if f.at_locations {
+            "Locations".into()
         } else {
             self.place_title(&overlay::Place::Folder(self.directory.clone()))
         };
-        let clip = match self.clipboard.len() {
-            0 => "Clipboard empty".to_string(),
-            1 => "Clipboard 1 item".to_string(),
-            n => format!("Clipboard {n} items"),
-        };
-        let right = if files.at_locations {
-            clip
-        } else {
-            format!("{} selected     {clip}", files.selection.len())
-        };
-        let color = if files.selection.is_empty() && self.clipboard.is_empty() {
-            INK3
-        } else {
-            BLUE
-        };
-        self.perf_subheader(p, &left, &right, color);
-        let files = &self.perf.files;
-        let empty = (!files.at_locations && files.rows.is_empty())
-            .then_some(("This folder is empty", false));
-        let device = self.device.is_some();
-        let mut cursor = files.list;
-        if self.perf.strip {
-            cursor.focus = usize::MAX;
-        }
-        components::draw_list(p, cursor, files.rows.len(), empty, |i, focused| {
-            let row = &files.rows[i];
-            let audio = overlay::is_audio(&row.key);
-            ListRow {
-                glyph: if row.folder {
-                    Glyph::Folder
-                } else if audio {
-                    Glyph::Wave
-                } else {
-                    Glyph::Document
-                },
-                label: row.label.clone(),
-                right: row.count.clone(),
-                second: if !focused {
-                    String::new()
-                } else if row.location.is_some() {
-                    String::new()
-                } else if row.folder {
-                    match row.count.as_str() {
-                        "1" => "1 item".into(),
-                        n => format!("{n} items"),
-                    }
-                } else {
-                    file_detail(device, &row.key)
-                },
-                current: false,
-                dim: false,
-                keycap: None,
-                check: row
-                    .location
-                    .is_none()
-                    .then(|| files.selection.contains(&row.key)),
-                press: row.folder.then_some("Open"),
+        let right = format!(
+            "{} selected · {} in clipboard",
+            f.selection.len(),
+            self.clipboard.len()
+        );
+        self.perf_subheader(p, &title, &right, INK2);
+        let f = &self.perf.files;
+        for (n, row) in f.rows.iter().enumerate().skip(f.list.top).take(8) {
+            let y = 84 + (n - f.list.top) as i32 * 40;
+            let r = Rect(16, y, 768, 38);
+            p.rect(r, if n % 2 == 0 { PLATE } else { BACKGROUND });
+            let selected = f.selection.contains(&row.key);
+            if selected {
+                p.rect(r, BLUE_WASH);
             }
-        });
+            if n == f.list.focus && !self.perf.strip {
+                p.rect(r, RAISED);
+                brackets(p, r, VALUE_FOCUS);
+                legend(p, 724, y + 7, "Copy");
+            }
+            p.outline(Rect(28, y + 10, 16, 16), 1, INK2);
+            if selected {
+                p.stroke_aa(
+                    &[
+                        (31., (y + 18) as f32),
+                        (35., (y + 22) as f32),
+                        (41., (y + 13) as f32),
+                    ],
+                    2.,
+                    BLUE,
+                );
+            }
+            if row.folder {
+                p.outline(Rect(58, y + 12, 22, 16), 1, INK3);
+                p.rect(Rect(58, y + 8, 10, 4), INK3);
+            } else {
+                p.stroke_aa(
+                    &[
+                        (58., (y + 20) as f32),
+                        (62., (y + 12) as f32),
+                        (66., (y + 27) as f32),
+                        (71., (y + 16) as f32),
+                        (79., (y + 20) as f32),
+                    ],
+                    1.5,
+                    INK3,
+                );
+            }
+            let focused_row = n == f.list.focus && !self.perf.strip;
+            p.fit_in(
+                Face::Condensed,
+                96,
+                y + 6,
+                20,
+                530,
+                &row.label,
+                if focused_row { VALUE_FOCUS } else { INK },
+            );
+            p.text_right(Face::Condensed, 708, y + 9, 16, &row.count, INK2);
+        }
+        let paste = self.perf.files.selection.is_empty() && !self.clipboard.is_empty();
+        super::components::key_hints(
+            p,
+            784,
+            396,
+            &[
+                ("Shift+turn", "Range"),
+                ("Copy", if paste { "Paste here" } else { "Copy" }),
+                ("Load", "Load"),
+            ],
+        );
     }
 
     // ----- System  -----
 
     fn draw_system(&mut self, p: &mut Painter) {
-        let sections = self.perf_system_rows();
-        // Display rows: (top, height, section or field index).
-        let mut rows: Vec<(i32, i32, Result<&str, (usize, Field)>)> = vec![];
-        let mut y = 0;
-        let mut index = 0;
-        for (name, fields) in &sections {
-            rows.push((y, SECTION_ROW, Ok(*name)));
-            y += SECTION_ROW;
-            for field in fields {
-                rows.push((y, FIELD_ROW, Err((index, *field))));
-                y += FIELD_ROW;
-                index += 1;
-            }
-        }
-        let total = y;
-        let focus = self.perf.system.min(index.saturating_sub(1));
-        let at = rows
-            .iter()
-            .position(|r| matches!(r.2, Err((i, _)) if i == focus))
-            .unwrap_or(0);
-        // Scroll by the least amount that shows the focused row, with its
-        // section name when it is the section's first field.
-        let view = LIST_BOTTOM_SYSTEM - SYSTEM_TOP;
-        let mut top = self.perf.system_top.min(rows.len().saturating_sub(1));
-        let first = if at > 0 && matches!(rows[at - 1].2, Ok(_)) {
-            at - 1
-        } else {
-            at
-        };
-        if first < top {
-            top = first;
-        }
-        while rows[at].0 + rows[at].1 - rows[top].0 > view && top < at {
-            top += 1;
-        }
-        self.perf.system_top = top;
-        let offset = rows[top].0;
-        p.clip(Some(Rect(0, SYSTEM_TOP, 800, view)));
-        let grab = self.perf.grab;
-        for (row_y, height, what) in &rows {
-            let y = SYSTEM_TOP + row_y - offset;
-            if y + height <= SYSTEM_TOP || y >= LIST_BOTTOM_SYSTEM {
-                continue;
-            }
-            match what {
-                Ok(name) => {
-                    let end = p.text_in(Face::Condensed, 24, y + 10, 16, name, INK2);
-                    p.rect(Rect(end + 12, y + 20, 776 - end - 12, 1), RULE);
+        plate(p, Rect(16, 50, 380, 152), "Display", None);
+        plate(p, Rect(16, 210, 380, 208), "Controls", None);
+        plate(p, Rect(404, 50, 380, 196), "MIDI", None);
+        plate(p, Rect(404, 254, 380, 164), "Audio and device", None);
+        let fields = self.perf_system_fields();
+        for (n, field) in fields.iter().copied().enumerate() {
+            let r = self.system_field_rect(field);
+            let grab = self.perf.grab.filter(|g| g.field == field);
+            let value = grab.map_or_else(|| self.perf_field_value(field), |g| g.value);
+            let focused = n == self.perf.system && !self.perf.strip;
+            let label = match field {
+                Field::Setting(i) => self.catalog[i].label.as_str(),
+                Field::Appearance => "Appearance",
+                Field::Brightness => "Brightness",
+                Field::Disk => "Disk",
+                Field::Firmware => "Firmware",
+                Field::Reset => "Reset",
+                Field::Shutdown => "Shut down",
+                _ => "",
+            };
+            if field == Field::Appearance {
+                // Name, a swatch per skin (its page with its accent), and the
+                // shown skin's name; turning restyles the whole screen.
+                p.text(r.0, r.1, 16, label, INK2);
+                let shown = Theme::CHOICES[value as usize];
+                for (n, theme) in Theme::CHOICES.iter().enumerate() {
+                    let s = Rect(r.0 + 104 + n as i32 * 15, r.1 + 5, 12, 16);
+                    p.round_rect(s, 2, BACKGROUND.as_in(*theme));
+                    p.rect(Rect(s.0 + 3, s.1 + 10, 8, 3), BLUE.as_in(*theme));
+                    if *theme == shown {
+                        p.outline(Rect(s.0 - 3, s.1 - 3, s.2 + 6, s.3 + 6), 2, INK);
+                    } else {
+                        p.outline(s, 1, OUTLINE);
+                    }
                 }
-                Err((i, field)) => {
-                    let focused = *i == focus && !self.perf.strip;
-                    let grabbed = grab.filter(|g| g.field == *field);
-                    self.draw_field_row(p, y, *field, focused, grabbed);
+                p.text_right(
+                    Face::Bold,
+                    r.0 + r.2,
+                    r.1,
+                    16,
+                    shown.label(),
+                    if focused { VALUE_FOCUS } else { INK },
+                );
+            } else if field == Field::Brightness {
+                caption_text(p, r.0 + 106, r.1, "A");
+                p.text(r.0, r.1, 16, label, INK2);
+                p.text_right(
+                    Face::Bold,
+                    r.0 + r.2,
+                    r.1,
+                    16,
+                    &format!("{:.0}%", self.appearance.brightness),
+                    if focused { VALUE_FOCUS } else { INK },
+                );
+                p.rect(Rect(r.0, r.1 + 30, r.2, 4), TRACK);
+                p.rect(
+                    Rect(
+                        r.0,
+                        r.1 + 30,
+                        (r.2 as f32 * self.appearance.brightness as f32 / 100.) as i32,
+                        4,
+                    ),
+                    KNOB_BASE,
+                );
+                p.rect(Rect(r.0 + r.2 / 2, r.1 + 25, 1, 14), INK2);
+                p.text(r.0 + r.2 / 2 - 8, r.1 + 38, 13, "default 50%", INK2);
+            } else if matches!(
+                field,
+                Field::Disk | Field::Firmware | Field::Reset | Field::Shutdown
+            ) {
+                // Drawn as buttons: Select runs them.
+                let ink = if field == Field::Shutdown { RED } else { INK };
+                p.outline(Rect(r.0, r.1 - 4, r.2, r.3 + 8), 1, OUTLINE);
+                p.fit_in(Face::Bold, r.0 + 6, r.1, 15, r.2 - 12, label, ink);
+            } else {
+                let control = match field {
+                    Field::Setting(i) => self.binding_legend(i),
+                    _ => None,
+                };
+                if let Some(control) = control {
+                    self.slider_legend(p, (r.0 + r.2 - 108) as f32, (r.1 + 2) as f32, control);
                 }
+                led(
+                    p,
+                    (r.0 + 8) as f32,
+                    (r.1 + 11) as f32,
+                    if value > 0. { 1. } else { 0. },
+                    BLUE,
+                    4.,
+                );
+                p.fit_in(Face::Regular, r.0 + 24, r.1, 16, r.2 - 102, label, INK2);
+                p.text_right(
+                    Face::Bold,
+                    r.0 + r.2,
+                    r.1,
+                    16,
+                    &self.perf_field_text(field, value),
+                    if focused { VALUE_FOCUS } else { INK },
+                );
+            }
+            if focused {
+                brackets(p, Rect(r.0 - 5, r.1 - 3, r.2 + 10, r.3 + 6), VALUE_FOCUS);
             }
         }
-        p.clip(None);
-        if total > view {
-            let track = view;
-            p.rect(Rect(790, SYSTEM_TOP, 3, track), RULE);
-            let thumb = (track * track / total).max(24);
-            let at = SYSTEM_TOP + (track - thumb) * offset / (total - view).max(1);
-            p.rect(
-                Rect(790, at.min(SYSTEM_TOP + track - thumb), 3, thumb),
-                INK2,
-            );
+    }
+    /// The System header: which Phoenix build runs, for tester reports.
+    pub(super) fn phoenix_version(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION").trim_end_matches(".0");
+        match self.device.as_ref().and_then(|d| d.installed_revision()) {
+            Some(rev) => format!("Phoenix {version} · {rev} · engine 3.4.4"),
+            None => format!("Phoenix {version} · engine 3.4.4"),
+        }
+    }
+    fn system_field_rect(&self, field: Field) -> Rect {
+        match field {
+            Field::Appearance => Rect(36, 88, 340, 26),
+            Field::Brightness => Rect(36, 130, 340, 52),
+            Field::Disk => Rect(420, 396, 70, 18),
+            Field::Firmware => Rect(496, 396, 80, 18),
+            Field::Reset => Rect(582, 396, 70, 18),
+            Field::Shutdown => Rect(668, 396, 98, 18),
+            Field::Setting(i) => {
+                let id = self.catalog[i].id.as_str();
+                if let Some(n) = [
+                    "pickup",
+                    "direct_shift",
+                    "adsr_mode",
+                    "menu_slider",
+                    "invert",
+                ]
+                .iter()
+                .position(|s| *s == id)
+                {
+                    Rect(36, 244 + n as i32 * 32, 340, 25)
+                } else if let Some(n) = ["mpe", "bend", "cc_cv", "cc_vis", "precision"]
+                    .iter()
+                    .position(|s| *s == id)
+                {
+                    Rect(424, 86 + n as i32 * 30, 340, 24)
+                } else {
+                    let n = ["stop_grains", "dsp", "samba", "leds"]
+                        .iter()
+                        .position(|s| *s == id)
+                        .unwrap_or(0);
+                    Rect(424, 288 + n as i32 * 26, 340, 24)
+                }
+            }
+            _ => Rect(0, 0, 0, 0),
         }
     }
     /// A System row on the shared field row : label and value,
     /// a grabbed choice's dots, a grabbed number's range and restore tick.
-    fn draw_field_row(
-        &mut self,
-        p: &mut Painter,
-        y: i32,
-        field: Field,
-        focused: bool,
-        grab: Option<Grab>,
-    ) {
-        let label = match field {
-            Field::Setting(i) => self.catalog[i].name.clone(),
-            Field::Appearance => "Appearance".into(),
-            Field::Brightness => "Brightness".into(),
-            Field::Disk => "Disk free".into(),
-            Field::Firmware => "Firmware information".into(),
-            Field::Reset => "Reset settings".into(),
-            Field::Shutdown => "Shut down".into(),
-            _ => String::new(),
-        };
-        let kind = self.perf_field_kind(field);
-        let value = grab.map_or(self.perf_field_value(field), |g| g.value);
-        let mut row = components::Field::plain(&label, self.perf_field_text(field, value));
-        row.state = match (grab.is_some(), focused) {
-            (true, _) => components::FieldState::Grabbed,
-            (false, true) => components::FieldState::Focused,
-            _ => components::FieldState::Normal,
-        };
-        row.on = matches!(kind, FieldKind::Toggle) && value > 0.;
-        if let Some(g) = grab {
-            match kind {
-                FieldKind::Choice(options) => {
-                    row.dots = Some((options.len(), g.value.round() as usize));
-                }
-                FieldKind::Number { min, max, .. } if max > min => {
-                    let frac = |v: f32| (v - min) / (max - min);
-                    row.range = Some((frac(g.value), frac(g.original)));
-                    if min < 0. && max > 0. {
-                        row.zero = Some(frac(0.));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let r = Rect(14, y + 2, 770, FIELD_ROW - 4);
-        components::draw_field(p, r, &row);
-        // Disk free turns red when low .
-        if let (Field::Disk, Some(Ok(bytes))) = (field, &self.perf.free) {
-            if *bytes < LOW_DISK {
-                let text_y = r.1 + (r.3 - 24) / 2;
-                let right = r.0 + r.2 - 14;
-                let w = p.width_in(Face::Regular, &row.value, 20).round() as i32;
-                let bg = if focused { RAISED } else { BACKGROUND };
-                p.rect(Rect(right - w - 2, r.1 + 2, w + 4, r.3 - 4), bg);
-                p.text_right(Face::Regular, right, text_y, 20, &row.value, RED);
-            }
-        }
-    }
 
     // ----- sheets and confirmations -----
 
@@ -697,13 +844,11 @@ impl App {
     }
 }
 
-const LIST_BOTTOM_SYSTEM: i32 = 424;
-
 /// The cell of preset `cell` in the 4x8 grid laid out like the panel's bank
 /// and preset buttons .
 pub(super) fn cell_rect(cell: usize) -> Rect {
     let (bank, preset) = ((cell / 8) as i32, (cell % 8) as i32);
-    Rect(48 + preset * 92, 52 + bank * 92, 88, 88)
+    Rect(48 + preset * 92, 52 + bank * 91, 86, 84)
 }
 
 /// A name on up to two lines at word boundaries, cut at the end.
@@ -723,12 +868,313 @@ fn name_lines(p: &Painter, name: &str, width: i32) -> Vec<String> {
     lines
 }
 
-/// A file's second line: its type, and a WAV's length.
-fn file_detail(device: bool, name: &str) -> String {
-    let kind = name
-        .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_uppercase())
-        .unwrap_or_default();
-    let _ = device;
-    kind
+// The same bottom-up native stencil projection used by the device and the
+// bounded drawing fixture. It owns no readback or parameter state.
+fn native_mini_span(r: Rect, columns: &[(f32, f32)], x: i32) -> Option<(i32, i32)> {
+    let n = columns.len();
+    let a = x as usize * n / r.2 as usize;
+    let b = ((x as usize + 1) * n / r.2 as usize).max(a + 1).min(n);
+    let (lo, hi) = columns[a..b]
+        .iter()
+        .filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+        .fold((f32::NAN, f32::NAN), |(lo, hi), (a, b)| {
+            (lo.min(a.min(*b)), hi.max(a.max(*b)))
+        });
+    if !lo.is_finite() {
+        return None;
+    }
+    let center = r.1 + r.3 / 2;
+    let half = r.3 as f32 / 2.;
+    let top = (center as f32 - (hi - 0.5) * 2. * half).round() as i32;
+    let bottom = (center as f32 - (lo - 0.5) * 2. * half).round() as i32;
+    Some((top.min(bottom), top.max(bottom)))
+}
+fn native_mini_wave(p: &mut Painter, r: Rect, columns: &[(f32, f32)], loaded: bool, tone: Color) {
+    if !loaded || columns.is_empty() {
+        p.rect(Rect(r.0, r.1 + r.3 / 2, r.2, 1), INK3);
+        return;
+    }
+    for x in 0..r.2 {
+        if let Some((top, bottom)) = native_mini_span(r, columns, x) {
+            p.rect(Rect(r.0 + x, top, 1, bottom - top + 1), tone);
+        }
+    }
+}
+/// Exact rendered-column identity, including same-frame-count stencil updates.
+/// No float formatting/hash, and no retained copy of native sample data.
+fn native_mini_wave_version(
+    r: Rect,
+    columns: &[(f32, f32)],
+    loaded: bool,
+    card: Rect,
+) -> Option<String> {
+    if !loaded || columns.is_empty() {
+        return Some("empty".into());
+    }
+    let mut key = String::with_capacity(r.2 as usize * 4);
+    for x in 0..r.2 {
+        if let Some((top, bottom)) = native_mini_span(r, columns, x) {
+            // Unusual out-of-card stencils keep the original uncached path.
+            if top < card.1 || bottom >= card.1 + card.3 {
+                return None;
+            }
+            key.push(char::from_u32(top as u32 + 1)?);
+            key.push(char::from_u32(bottom as u32 + 1)?);
+        } else {
+            key.push('\0');
+            key.push('\0');
+        }
+    }
+    Some(key)
+}
+
+#[cfg(test)]
+mod parts_probe {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    thread_local! {
+        static ACTIVE:Cell<bool>=const{Cell::new(false)};
+        static COSTS:RefCell<[f64;5]>=const{RefCell::new([0.;5])};
+        static WAVES:RefCell<Option<Vec<Vec<(f32,f32)>>>>=const{RefCell::new(None)};
+    }
+    fn equivalent(app: &mut App, p: &mut Painter, reference: &mut Painter, label: &str) {
+        app.render(p);
+        let hits = format!(
+            "{:?}",
+            app.hits
+                .iter()
+                .map(|h| (h.r, format!("{:?}", h.a)))
+                .collect::<Vec<_>>()
+        );
+        reference.bypass_aa_cache = true;
+        app.render(reference);
+        assert_eq!(
+            p.pixels, reference.pixels,
+            "Parts cached/uncached RGBA: {label}"
+        );
+        assert_eq!(
+            hits,
+            format!(
+                "{:?}",
+                app.hits
+                    .iter()
+                    .map(|h| (h.r, format!("{:?}", h.a)))
+                    .collect::<Vec<_>>()
+            ),
+            "Parts hits: {label}"
+        );
+    }
+    fn panel(app: &mut App, p: &mut Painter, action: u8, value: u8) {
+        app.dispatch_panel_events(
+            p,
+            vec![crate::device::native::PanelEvent {
+                action,
+                value,
+                text: None,
+            }],
+        );
+    }
+    pub(super) struct Scope {
+        kind: usize,
+        start: f64,
+    }
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            COSTS.with(|c| {
+                c.borrow_mut()[self.kind] += crate::draw::tests::cpu_seconds() - self.start
+            });
+        }
+    }
+    pub(super) fn measure(kind: usize) -> Option<Scope> {
+        ACTIVE.with(|a| a.get()).then(|| Scope {
+            kind,
+            start: crate::draw::tests::cpu_seconds(),
+        })
+    }
+    pub(super) fn fixture_wave(p: &mut Painter, r: Rect, slot: usize, tone: Color) -> bool {
+        WAVES.with(|w| {
+            let w = w.borrow();
+            let Some(columns) = w.as_ref().and_then(|w| w.get(slot)) else {
+                return false;
+            };
+            native_mini_wave(p, r, columns, !columns.is_empty(), tone);
+            true
+        })
+    }
+    pub(super) fn wave_version(r: Rect, slot: usize, card: Rect) -> Option<Option<String>> {
+        WAVES.with(|w| {
+            w.borrow()
+                .as_ref()
+                .and_then(|w| w.get(slot))
+                .map(|w| native_mini_wave_version(r, w, !w.is_empty(), card))
+        })
+    }
+    fn waves() -> Vec<Vec<(f32, f32)>> {
+        (0..4)
+            .map(|part| {
+                (0..544)
+                    .map(|x| {
+                        let t = x as f32 / 543.;
+                        let envelope = match part {
+                            0 => (std::f32::consts::PI * t).sin().abs(),
+                            1 => (-(t * 16.).fract() * 8.).exp(),
+                            2 => 0.8,
+                            _ => 0.6 + 0.4 * (t * 17.).sin().abs(),
+                        };
+                        let a = (0.08 + 0.36 * (t * 119. + part as f32).sin().abs()) * envelope;
+                        (0.5 - a, 0.5 + a * (0.6 + 0.4 * (t * 47.).cos().abs()))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    #[test]
+    fn native_format_parts_drawing_profile() {
+        let mut app = App::new();
+        assert!(app.device.is_none());
+        assert!(app.motion_ui.preview.is_none());
+        app.panel_mode = true;
+        app.demo_clock = Some(0.);
+        app.appearance.theme = Theme::Dark;
+        app.appearance.brightness = 100;
+        app.parts = [0, 1, 2, 3];
+        app.enabled = [true, false, false, false];
+        app.volumes = [100.; 4];
+        for (i, name) in [
+            "Spatial Strings",
+            "Digital Chimes",
+            "Quantum Collapse",
+            "Panic Percussion",
+        ]
+        .iter()
+        .enumerate()
+        {
+            app.patches[i].name = (*name).into();
+            app.patches[i].sample = format!("{name}.wav");
+            let index = app.setting_index(&format!("midi{}", i + 1));
+            app.set(index, 1.);
+        }
+        let stencils = waves();
+        app.fixture_strip_columns = Some(components::strip_columns(
+            &stencils[0],
+            super::super::status::STRIP.2 as usize,
+        ));
+        WAVES.with(|w| *w.borrow_mut() = Some(stencils));
+        app.action(Action::OpenMenu(4, PARTS));
+        let mut p = Painter::new().unwrap();
+        for frame in 0..5 {
+            app.demo_clock = Some(frame as f32 / 60.);
+            let start = crate::draw::tests::cpu_seconds();
+            app.render(&mut p);
+            eprintln!("[parts-fixture] frame={frame} cpu_ms={:.3}; full App/Painter,1On3Off,4distinct544column native-format fixtures,noDevice/Engine/SDL/audio,notdisplayFPS",(crate::draw::tests::cpu_seconds()-start)*1000.);
+        }
+        p.profile = Some(crate::draw::tests::Profile::new());
+        ACTIVE.with(|a| a.set(true));
+        app.render(&mut p);
+        ACTIVE.with(|a| a.set(false));
+        COSTS.with(|c|{let c=c.borrow();eprintln!("[parts-stages] headers_ms={:.3} waves_ms={:.3} faders_ms={:.3} dim_ms={:.3} focus_ms={:.3}; separate coarse-profile frame",c[0]*1000.,c[1]*1000.,c[2]*1000.,c[3]*1000.,c[4]*1000.);});
+        eprintln!(
+            "[parts-painter-profile] {}",
+            p.profile.take().unwrap().report()
+        );
+        assert_eq!(app.perf.page, PARTS);
+        assert_eq!(app.parts, [0, 1, 2, 3]);
+        assert_eq!(app.enabled, [true, false, false, false]);
+        let mut reference = Painter::new().unwrap();
+        equivalent(&mut app, &mut p, &mut reference, "warm entry");
+        panel(&mut app, &mut p, 5, 1);
+        app.render(&mut p);
+        assert!(
+            p.repaint_regions()
+                .iter()
+                .all(|r| r.intersection(Rect(212, 128, 572, 256)).2 == 0
+                    || r.intersection(Rect(212, 128, 572, 256)).3 == 0),
+            "focus damaged unrelated card interiors"
+        );
+        panel(&mut app, &mut p, 7, 0);
+        panel(&mut app, &mut p, 7, 0);
+        assert_eq!(app.perf.grab.unwrap().field, Field::PartLevel(0));
+        let original = app.volumes[0];
+        for frame in 0..5 {
+            panel(&mut app, &mut p, 5, 255);
+            let start = crate::draw::tests::cpu_seconds();
+            app.render(&mut p);
+            eprintln!("[parts-volume-edit] frame={frame} cpu_ms={:.3}; one changed card,fixture timing,notdisplayFPS",(crate::draw::tests::cpu_seconds()-start)*1000.);
+            assert!(
+                p.repaint_regions()
+                    .iter()
+                    .all(|r| r.intersection(Rect(212, 128, 572, 256)).2 == 0
+                        || r.intersection(Rect(212, 128, 572, 256)).3 == 0),
+                "volume edit rasterized unrelated card interiors"
+            );
+            equivalent(
+                &mut app,
+                &mut p,
+                &mut reference,
+                "continuous grabbed volume",
+            );
+        }
+        panel(&mut app, &mut p, 14, 0);
+        assert_eq!(app.volumes[0], original, "Escape restores live volume edit");
+        equivalent(&mut app, &mut p, &mut reference, "restored volume");
+        panel(&mut app, &mut p, 7, 0);
+        panel(&mut app, &mut p, 5, 255);
+        let kept = app.volumes[0];
+        panel(&mut app, &mut p, 7, 0);
+        assert!(app.perf.grab.is_none());
+        assert_eq!(app.volumes[0], kept);
+        equivalent(&mut app, &mut p, &mut reference, "kept volume");
+        panel(&mut app, &mut p, 14, 0);
+        panel(&mut app, &mut p, 5, 1);
+        equivalent(&mut app, &mut p, &mut reference, "next off card focus");
+        app.action(Action::PartEnable(1));
+        equivalent(&mut app, &mut p, &mut reference, "Off to On");
+        app.action(Action::Part(1));
+        equivalent(&mut app, &mut p, &mut reference, "selected part circle");
+        let midi = app.setting_index("midi2");
+        app.set(midi, 8.);
+        equivalent(&mut app, &mut p, &mut reference, "MIDI channel");
+        app.patches[1].name = "Renamed captured preset".into();
+        app.patches[1].sample = "Replacement waveform.wav".into();
+        equivalent(&mut app, &mut p, &mut reference, "names");
+        // The stencil changes without changing its length or loaded state.
+        WAVES.with(|w| {
+            let mut w = w.borrow_mut();
+            w.as_mut().unwrap()[1].fill((0.4, 0.6));
+        });
+        equivalent(
+            &mut app,
+            &mut p,
+            &mut reference,
+            "same frame count new native stencil",
+        );
+        let mode = app.setting_index("adsr_mode");
+        app.set(mode, 2.);
+        equivalent(&mut app, &mut p, &mut reference, "part volume mode");
+        app.assignment_context();
+        for raw in [900, 700, 6, 300] {
+            app.assignment_input().pot(2, 2, raw);
+            app.poll_assignment();
+            equivalent(
+                &mut app,
+                &mut p,
+                &mut reference,
+                "physical slider pickup marker and takeover",
+            );
+        }
+        assert_ne!(
+            app.volumes[0], kept,
+            "physical slider movement takes over after crossing"
+        );
+        for (theme, brightness) in [(Theme::Dark, 50), (Theme::White, 100), (Theme::Dark, 100)] {
+            app.appearance.theme = theme;
+            app.appearance.brightness = brightness;
+            equivalent(&mut app, &mut p, &mut reference, "theme/brightness");
+        }
+        app.action(Action::Nav(0));
+        app.action(Action::OpenMenu(4, PARTS));
+        equivalent(&mut app, &mut p, &mut reference, "leave/return");
+        eprintln!("[parts-contracts] exact cached/uncached RGBA/hits,per-card invalidation,focus,inside,live volume keep/restore,OnOff,selected part,channel,names,same-count native stencil,pickup,theme/brightness,leave/return passed");
+        WAVES.with(|w| *w.borrow_mut() = None);
+    }
 }

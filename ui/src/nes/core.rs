@@ -5,22 +5,22 @@ use std::{
     io::{Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, RawFd},
-        unix::process::CommandExt,
+        unix::net::UnixStream,
     },
     path::PathBuf,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 
 #[derive(Debug)]
 pub struct Core {
-    child: Child,
-    input: ChildStdin,
-    output: ChildStdout,
+    child: super::process::Child,
+    input: UnixStream,
+    output: UnixStream,
     pixels: Vec<u8>,
     shared: Shared,
     audio: Vec<f32>,
+    sound: Option<[u8; 16]>,
 }
 
 const SHARED_BYTES: usize = 4 + WIDTH * HEIGHT * 4;
@@ -125,27 +125,12 @@ impl Core {
                 .into()
             });
         let shared = Shared::new()?;
-        let shared_fd = shared.file.as_raw_fd();
-        let mut command = Command::new(root.join("gr1-nes-worker"));
-        command
-            .arg(root.join("lib/fceumm_libretro.so"))
-            .arg("3")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(shared_fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("NES worker unavailable: {e}; run tools/nes/build.py"))?;
-        let input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
+        let (child, input, output) = super::process::spawn(
+            &root.join("gr1-nes-worker"),
+            &root.join("lib/fceumm_libretro.so"),
+            shared.file.as_raw_fd(),
+        )
+        .map_err(|e| format!("NES worker unavailable: {e}; run tools/nes/build.py"))?;
         let mut core = Self {
             child,
             input,
@@ -153,6 +138,7 @@ impl Core {
             pixels: vec![0; WIDTH * HEIGHT * 4],
             shared,
             audio: Vec::new(),
+            sound: None,
         };
         // Readiness limits a malformed or stalled core independently of emulation.
         // Nonblocking writes also make a stalled startup bounded for large ROMs.
@@ -170,7 +156,7 @@ impl Core {
         core.write(&bytes[body..], until)?;
         let mut magic = [0; 4];
         core.read(&mut magic, until)?;
-        if &magic != b"G1FC" {
+        if &magic != b"G1F2" {
             return Err("Unexpected NES worker protocol".into());
         }
         Ok(core)
@@ -207,9 +193,16 @@ impl Core {
         }
         Ok(())
     }
+    pub fn set_sound(&mut self, registers: [u8; 16]) {
+        self.sound = Some(registers);
+    }
     pub fn step(&mut self, mask: u32) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(1);
-        self.write(&mask.to_le_bytes(), until)?;
+        let command = mask | if self.sound.is_some() { 0x8000_0000 } else { 0 };
+        self.write(&command.to_le_bytes(), until)?;
+        if let Some(sound) = self.sound {
+            self.write(&sound, until)?;
+        }
         let mut count = [0; 4];
         self.read(&mut count, until)?;
         let count = u32::from_le_bytes(count) as usize;

@@ -1,5 +1,5 @@
 //! The Sample root : Shift+Sample opens
-//! the Record and Sample pages under screen id 3. Escape steps from a page to
+//! the Record, Sample and Capture pages under screen id 3. Escape steps from a page to
 //! its page strip and from the strip to the main screen; the same chord steps
 //! to the next page. Focus belongs to a field's identity and each page keeps
 //! its own. The engine owns recording and the sample: Record, Stop, resize,
@@ -17,9 +17,11 @@ pub(super) enum Page {
     #[default]
     Record,
     Sample,
+    /// The processed stereo mix, resampled into a granular sample.
+    Capture,
 }
 impl Page {
-    pub(super) const ALL: [Page; 2] = [Page::Record, Page::Sample];
+    pub(super) const ALL: [Page; 3] = [Page::Record, Page::Sample, Page::Capture];
     pub(super) fn index(self) -> usize {
         self as usize
     }
@@ -27,12 +29,14 @@ impl Page {
         match self {
             Page::Record => "Record",
             Page::Sample => "Sample",
+            Page::Capture => "Capture",
         }
     }
     pub(super) fn fields(self) -> &'static [Field] {
         match self {
             Page::Record => &RECORD_FIELDS,
             Page::Sample => &SAMPLE_FIELDS,
+            Page::Capture => &CAPTURE_FIELDS,
         }
     }
 }
@@ -46,31 +50,35 @@ pub(super) enum Field {
     Save,
     Copy,
     Setting(&'static str),
+    /// Capture's Record/Stop (0) and Use take (1).
+    Capture(usize),
 }
 
-/// Record and Stop first (rule 3.5.4), then the actions, then the left
-/// column and the right column (4.4: focus runs down the left, then the right).
+/// Both pages run the same way: the action tiles (Record and Stop first,
+/// rule 3.5.4), the switches beneath them, then the right plate's dials and
+/// its bottom row (4.4: focus runs down the left, then the right).
 pub(super) const RECORD_FIELDS: [Field; 9] = [
     Field::Record,
     Field::Clear,
     Field::Save,
+    Field::Setting("sampling"),
+    Field::Setting("loop_rec"),
     Field::Setting("rec_level"),
     Field::Setting("monitor"),
     Field::Setting("sample_size"),
     Field::Setting("start_mode"),
-    Field::Setting("loop_rec"),
-    Field::Setting("sampling"),
 ];
 pub(super) const SAMPLE_FIELDS: [Field; 8] = [
-    Field::Setting("pitch"),
-    Field::Setting("tuning"),
-    Field::Setting("normalize"),
-    Field::Setting("convert"),
-    Field::Setting("preview"),
-    Field::Save,
     Field::Copy,
     Field::Clear,
+    Field::Save,
+    Field::Setting("normalize"),
+    Field::Setting("convert"),
+    Field::Setting("pitch"),
+    Field::Setting("tuning"),
+    Field::Setting("preview"),
 ];
+pub(super) const CAPTURE_FIELDS: [Field; 2] = [Field::Capture(0), Field::Capture(1)];
 
 /// The panel's words for the fields .
 pub(super) fn label(field: Field) -> &'static str {
@@ -79,6 +87,8 @@ pub(super) fn label(field: Field) -> &'static str {
         Field::Clear => "Clear sample",
         Field::Save => "Save sample",
         Field::Copy => "Copy to preset",
+        Field::Capture(0) => "Record",
+        Field::Capture(_) => "Use take",
         Field::Setting(id) => match id {
             "rec_level" => "Record level",
             "monitor" => "Monitor level",
@@ -112,7 +122,7 @@ pub(super) struct SampleUi {
     /// Focus is on the page strip (after Escape from a page).
     pub strip: bool,
     /// The focused field per page, as an index into `Page::fields`.
-    pub focus: [usize; 2],
+    pub focus: [usize; 3],
     pub grab: Option<Grab>,
     /// The engine's CARD_NAME (event 23) text, when one has arrived.
     pub input: Option<String>,
@@ -175,11 +185,15 @@ impl App {
             self.live = None;
             self.panel_sidebar = false;
             self.list_action_origin = None;
-            self.page_return = None;
+            self.page_return.clear();
             self.menu_root = 1;
             self.tab = 3;
             self.group = 0;
             self.page = 0;
+            // Capture is a step further along; entering never lands there.
+            if self.sample_ui.page == Page::Capture {
+                self.sample_ui.page = Page::Record;
+            }
         }
         self.sample_ui.strip = false;
         self.navigation_dirty = true;
@@ -301,6 +315,7 @@ impl App {
             Field::Clear => self.ask_clear("clear_sample"),
             Field::Save => self.open_save_sheet(DataKind::Sample),
             Field::Copy => self.arm_sample_copy(),
+            Field::Capture(action) => self.capture_action(action),
             Field::Setting(id) => {
                 let index = self.setting_index(id);
                 let value = self.value(&self.catalog[index]);
@@ -361,7 +376,7 @@ impl App {
         }
     }
     /// Escape: restore the value from the moment of the grab and release.
-    fn cancel_grab(&mut self) {
+    pub(super) fn cancel_grab(&mut self) {
         let Some(grab) = self.sample_ui.grab.take() else {
             return;
         };
@@ -369,15 +384,27 @@ impl App {
             self.set(grab.index, grab.original);
         }
     }
-    /// The Position slider sets a grabbed number when Big slider controls
-    /// menus is On (manual p.67); otherwise it stays the engine's.
+    /// Position quick-edits the focused number when menu control is On;
+    /// explicit grabs retain staged choices and protected buffer resizing.
     fn sample_slider(&mut self, value: u8) {
-        let Some(grab) = self.sample_ui.grab else {
-            return;
-        };
-        if self.get("menu_slider") == 0. {
+        if self.get("menu_slider") == 0. || self.sample_ui.strip {
             return;
         }
+        if self.sample_ui.grab.is_none() {
+            if let Field::Setting(id) = self.sample_field() {
+                let index = self.setting_index(id);
+                if self.sends_live(index) {
+                    if let Kind::Number { min, max, step, .. } = self.catalog[index].kind {
+                        let next = min + (max - min) * value as f32 / 255.;
+                        self.set(index, ((next / step).round() * step).clamp(min, max));
+                        self.touched(LiveTarget::Setting(index));
+                        self.sample_ui.strip = false;
+                    }
+                }
+            }
+            return;
+        }
+        let grab = self.sample_ui.grab.unwrap();
         if let Kind::Number { min, max, step, .. } = self.catalog[grab.index].kind {
             let v = min + (max - min) * value as f32 / 255.;
             self.set_draft(grab, ((v / step).round() * step).clamp(min, max));
@@ -568,6 +595,10 @@ impl App {
     /// `gr_get_recpos` on the device, elapsed time in the desktop demo.
     pub(super) fn record_fraction(&self) -> Option<f32> {
         let slot = self.recording?;
+        #[cfg(test)]
+        if let Some(position) = self.fixture_record_fraction {
+            return Some(position);
+        }
         match &self.device {
             Some(d) => d.display.record_position,
             None => {

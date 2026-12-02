@@ -1,0 +1,60 @@
+; NumberZ original. Standard moving-delay/window recurrences; no imported program code.
+; Native reference clock32768Hz. CHO interpolation/range has SDK fidelity limits.
+; ensemble-chorus: POT0 rate, POT1 depth, POT2 wet. Fractional sine delay; stereo inputs retained.
+mem left 3073
+mem right 3073
+skp run,1
+wlds SIN0,20,512
+skp run,1
+wlds SIN1,30,512
+ldax POT0
+sof 1.00390625, 0.0
+wrax REG20, 0.0
+ldax POT1
+sof 1.00390625, 0.0
+wrax REG21, 0.0
+ldax POT2
+sof 1.00390625, 0.0
+wrax REG22, 0.0
+ldax REG20
+sof 0.05859375,0.009765625
+wrax SIN0_RATE,0.0
+ldax REG21
+sof 0.046875,0.0
+wrax SIN0_RANGE,0.0
+ldax REG21
+sof 0.046875,0.0
+wrax SIN1_RANGE,0.0
+ldax REG20
+sof 0.078125,0.01953125
+wrax SIN1_RATE,0.0
+ldax ADCL
+wra left,0.0
+ldax ADCR
+wra right,0.0
+cho rda,SIN0,REG|COMPC,left+1024
+cho rda,SIN0,0,left+1024+1
+wrax REG0,0.0
+cho rda,SIN1,REG|COMPC|COS,left+1536
+cho rda,SIN1,COS,left+1536+1
+rdax REG0,1.0
+sof 0.5,0.0
+wrax REG1,0.0
+ldax REG1
+rdax ADCL, -1.0
+mulx REG22
+rdax ADCL, 1.0
+wrax DACL, 0.0
+cho rda,SIN0,REG|COMPC|COS,right+1024
+cho rda,SIN0,COS,right+1024+1
+wrax REG0,0.0
+cho rda,SIN1,REG|COMPC,right+1536
+cho rda,SIN1,0,right+1536+1
+rdax REG0,1.0
+sof 0.5,0.0
+wrax REG1,0.0
+ldax REG1
+rdax ADCR, -1.0
+mulx REG22
+rdax ADCR, 1.0
+wrax DACR, 0.0

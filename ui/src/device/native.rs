@@ -35,7 +35,7 @@ api! {
     libgr_start_synthesis(); start_audio(); gr_mute_sound(); gr_unmute_sound(); gr_all_notes_off();
     gr_visual_updates_off(); gr_visual_updates_on(); gr_set_monotimbral();
     gr_patch2ipc(); gr_ipc2patch(); gr_multitimbral_ipc2engine(); gr_get_patchnum()->i32;
-    gr_set_preset(i32); gr_backup_patch(i32); gr_duplicate_sample();
+    gr_set_preset(i32); gr_backup_patch(i32); gr_backup_mt_preset(i32); gr_duplicate_sample();
     gr_load_sample(*const c_char,i32,i32)->i32; gr_save_sample(*const c_char,i32)->i32;
     gr_save_empty_sample(*const c_char)->i32; gr_get_samplelength(i32)->i32;
     gr_load_temp_sample(*const c_char)->i32; gr_enable_preview(); gr_disable_preview();
@@ -56,6 +56,7 @@ api! {
     gr_get_lfo1amt()->f32; gr_get_lfo2amt()->f32;
     gr_get_cv1amt()->f32; gr_get_cv2amt()->f32;
     conv_lin_time_to_frac(f32)->f32; conv_exp_time_to_frac(f32)->f32;
+    conv_frac_to_lin_time(f32)->f32; conv_frac_to_exp_time(f32)->f32;
     gr_get_vu()->f32; gr_get_vu_clipped()->i32; get_dsp_usage()->f32;
     gr_get_sample_pos()->f32; gr_get_center_pos()->f32;
     gr_get_shift_enabled()->i32; gr_get_shift_explicitly_pressed()->i32;
@@ -68,7 +69,11 @@ api! {
     // Additional exports inspected at 0x22cac, 0x18aac, 0x23778, 0x232e8.
     phui_set_playtogglemode(i32); synth_set_multi_preset(i32);
     set_voice_vol(i32,f32); handle_note_slider(i32,i32); recstop_lfo_wave();
+    // Stock PatchConfigScreen setters for patch flags gr_ipc2patch never
+    // applies (0x1ebe8, 0x1b558, 0x1f5bc); gr_patch2ipc copies them back.
+    gr_set_freescale(i32); gr_set_mpe_pos_clip_enabled(i32); gr_set_lfo_delay_enabled(i32);
     synth_focus_part(i32);
+    gr_focus_part(i32); synth_enable_part(i32)->i32; synth_disable_part(i32)->i32;
     alsamidi_restart(); arecord_connect_sampler();
 }
 
@@ -120,24 +125,33 @@ pub fn preflight(path: &Path) -> Result<String> {
 pub struct Engine {
     pub api: Api,
     pub panel: &'static crate::panel::Input,
+    pub midi: &'static crate::midi::Input,
     ipc: NonNull<Ipc>,
     _library: ManuallyDrop<Library>,
     playing: *const u8,
+    /// One byte per Play voice; set_voice_vol acts only while it is set.
+    playing_notes: *const u8,
     sliders: *const i32,
     voice_map: *const i32,
-    voice_amplitudes: *const f32,
+    /// Per-engine-voice level (velos): set at trigger and by set_voice_vol.
+    voice_levels: *const f32,
+    grain_reader: super::grains::Reader,
     one_to_one: *mut u8,
     aux_recording: *const u8,
     sampler_connected: *const u8,
     master_volume: *const f32,
     active_patch: *const *const u8,
+    /// gr_backup_mt_preset's copy of a multi (0x18a04), which
+    /// gr_multitimbral_ipc2engine takes before its walk.
+    backup_multi: *const super::abi::Multi,
     macro_patches: *mut u8,
     macro_setters: [unsafe extern "C" fn(*mut u8, f32); 9],
     vu_clipped: *const i32,
     vu_soft_clipped: *const i32,
-    lfo_values: unsafe extern "C" fn(*const u8, *mut f32),
+    mod_values: unsafe extern "C" fn(*const u8, *mut f32),
     _single_caller: PhantomData<Rc<()>>,
     events: File,
+    gui_messages: super::gui_pipe::Consumer,
     blink: File,
     _panel: File,
     panel_stream: PanelStream,
@@ -164,9 +178,9 @@ impl PanelStream {
             .filter(|event| {
                 if event.action == 5 && self.first_encoder.is_none() {
                     // The MCU retains its absolute count across host restarts.
-                    // Native enc_val starts at zero, so its first delta has no
-                    // valid reference. By this report the engine has updated
-                    // enc_val; subsequent reports are real movement. Sync once
+                    // The native handler's previous count starts at zero, so its
+                    // first delta has no valid reference. By this report the
+                    // engine has updated it; later reports are real movement. Sync once
                     // per connection, including reports on the main screen.
                     self.first_encoder = Some(event.value);
                     false
@@ -242,18 +256,25 @@ impl Engine {
         // gr_get_vu_clipped reads these two flags, but also logs every call.
         unsafe { self.vu_clipped.read_volatile() != 0 || self.vu_soft_clipped.read_volatile() != 0 }
     }
-    /// The same active Patch/Matrix used by gr_get_lfo_speeds. Read only;
-    /// the native audio thread remains the owner of oscillator phase/output.
-    pub fn lfo_outputs(&self) -> Option<[f32; 2]> {
+    /// Pinned Matrix::get_mod_values @0x207a4 copies exactly nine floats:
+    /// LFO1, LFO2, CV1, CV2, timbre, aftertouch, lift, velocity, pitch.
+    /// Same active Patch +0x3dc as gr_get_lfo_speeds, read only on the UI caller.
+    pub fn modulation_outputs(&self) -> Option<[Option<f32>; 9]> {
         let patch = unsafe { self.active_patch.read_volatile() };
+        unsafe { Self::read_modulation(patch, self.mod_values) }
+    }
+    unsafe fn read_modulation(
+        patch: *const u8,
+        copy: unsafe extern "C" fn(*const u8, *mut f32),
+    ) -> Option<[Option<f32>; 9]> {
         if patch.is_null() {
             return None;
         }
-        let mut values = [0.; 2];
+        let mut values = [0.; 9];
         unsafe {
-            (self.lfo_values)(patch.add(0x3dc), values.as_mut_ptr());
+            copy(patch.add(0x3dc), values.as_mut_ptr());
         }
-        values.iter().all(|v| v.is_finite()).then_some(values)
+        Some(values.map(|v| v.is_finite().then_some(v)))
     }
     pub fn open(path: &Path) -> Result<Self> {
         preflight(path)?;
@@ -274,8 +295,20 @@ impl Engine {
         }
         .map(Library::from)
         .map_err(|e| e.to_string())?;
+        let midi_bridge = unsafe { super::midi::prepare(&lib) }?;
+        let uart_ready = unsafe { super::uart::prepare(&lib) }?;
         let panel_bridge = unsafe { super::panel::prepare(&lib) }?;
+        let gui_writer = unsafe { super::gui_pipe::prepare(&lib) }?;
+        let grain_reader = unsafe { super::grains::Reader::bind(&lib) }?;
         let nes_audio_bridge = unsafe { super::nes_audio::prepare(&lib) }?;
+        let resonator = crate::resonator::Processor::load(
+            &path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("libgr1-resonator.so"),
+        )
+        .map_err(|error| eprintln!("Resonator unavailable: {error}"))
+        .ok();
         let api = unsafe { Api::load(&lib) }?;
         // Pinned Patch array stride, base fields and narrow setter call shapes:
         // docs/performance-macros.md. Resolve before initialization.
@@ -307,6 +340,10 @@ impl Engine {
             *lib.get::<*const u8>(b"playing\0")
                 .map_err(|e| e.to_string())?
         };
+        let playing_notes = unsafe {
+            *lib.get::<*const u8>(b"playing_notes\0")
+                .map_err(|e| e.to_string())?
+        };
         let one_to_one = unsafe {
             *lib.get::<*mut u8>(b"one2one_flag\0")
                 .map_err(|e| e.to_string())?
@@ -331,8 +368,11 @@ impl Engine {
             *lib.get::<*const i32>(b"playmode2engine_voicemap\0")
                 .map_err(|e| e.to_string())?
         };
-        let voice_amplitudes = unsafe {
-            *lib.get::<*const f32>(b"voice_amps\0")
+        // A Play voice's level is velos: synth_set_voice_vol @0x1e7b4 and
+        // synth_trigger_key_voice write it. voice_amps is Patch::set_amp's
+        // modulated amplitude (render/housekeeping), not the level.
+        let voice_levels = unsafe {
+            *lib.get::<*const f32>(b"velos\0")
                 .map_err(|e| e.to_string())?
         };
         // Pinned 3.4.4 readback contract: oscillator readback as f32 values.
@@ -348,9 +388,13 @@ impl Engine {
             *lib.get::<*const *const u8>(b"active_patch\0")
                 .map_err(|e| e.to_string())?
         };
-        let lfo_values = unsafe {
+        let backup_multi = unsafe {
+            *lib.get::<*const super::abi::Multi>(b"backup_multi_preset\0")
+                .map_err(|e| e.to_string())?
+        };
+        let mod_values = unsafe {
             *lib.get::<unsafe extern "C" fn(*const u8, *mut f32)>(
-                b"_ZN6Matrix14get_lfo_valuesEPf\0",
+                b"_ZN6Matrix14get_mod_valuesEPf\0",
             )
             .map_err(|e| e.to_string())?
         };
@@ -359,8 +403,9 @@ impl Engine {
         // Once initialized, neither this memory nor the library may be released.
         let library = ManuallyDrop::new(lib);
         unsafe {
-            nes_audio_bridge.install()?;
+            nes_audio_bridge.install_with_processor(resonator)?;
         }
+        let midi = unsafe { midi_bridge.install() }?;
         let panel = unsafe { panel_bridge.install() }?;
         unsafe {
             (api.libgr_create)();
@@ -370,30 +415,37 @@ impl Engine {
         let events = pipe("/tmp/grui_pipe")?;
         let blink = pipe("/tmp/blinkpipe")?;
         let panel_pipe = pipe("/tmp/phui_pipe")?;
+        let gui_messages = unsafe { gui_writer.install(&events) }?;
+        unsafe { uart_ready.install() }?;
         unsafe {
             (api.gr_init_synthesis)();
         }
         Ok(Self {
             api,
             panel,
+            midi,
             ipc,
             _library: library,
             playing,
+            playing_notes,
             sliders,
             voice_map,
-            voice_amplitudes,
+            voice_levels,
+            grain_reader,
             one_to_one,
             aux_recording,
             sampler_connected,
             master_volume,
             active_patch,
+            backup_multi,
             macro_patches,
             macro_setters,
             vu_clipped,
             vu_soft_clipped,
-            lfo_values,
+            mod_values,
             _single_caller: PhantomData,
             events,
+            gui_messages,
             blink,
             _panel: panel_pipe,
             panel_stream: PanelStream::default(),
@@ -524,20 +576,35 @@ impl Engine {
         let levels = std::array::from_fn(|i| {
             let voice = unsafe { std::ptr::read_volatile(self.voice_map.add(i * 4 + part)) };
             if (0..88).contains(&voice) {
-                Some(unsafe { std::ptr::read_volatile(self.voice_amplitudes.add(voice as usize)) })
+                Some(unsafe { std::ptr::read_volatile(self.voice_levels.add(voice as usize)) })
             } else {
                 None
             }
         });
         (sliders, levels)
     }
+    pub fn read_grains(&self, part: usize, slot: usize, output: &mut Vec<super::grains::Grain>) {
+        self.grain_reader.read(part, slot, output);
+    }
+    /// Whether Play voice `voice` (0..4) is sounding: set_voice_vol @0x23778
+    /// reaches the engine only while playing_notes[voice] is set.
+    /// The multi the last gr_multitimbral_ipc2engine walk started from, as it
+    /// backed it up first: its stored focus, before each enable rewrote it.
+    pub fn walked_multi(&self) -> super::abi::Multi {
+        unsafe { self.backup_multi.read_unaligned() }
+    }
+    pub fn voice_playing(&self, voice: usize) -> bool {
+        voice < 4 && unsafe { std::ptr::read_volatile(self.playing_notes.add(voice)) != 0 }
+    }
     pub fn playing(&self) -> bool {
         unsafe { std::ptr::read_volatile(self.playing) != 0 }
     }
     pub fn events(&mut self) -> Result<Vec<PanelEvent>> {
+        super::gui_pipe::trace();
         let mut bytes = [0; 4096];
         // Bounded work per frame so a busy MIDI/panel stream cannot starve rendering.
         for _ in 0..8 {
+            self.gui_messages.flush()?;
             match self.events.read(&mut bytes) {
                 Ok(0) => break,
                 Ok(n) => self.panel_stream.push(&bytes[..n]),
@@ -609,3 +676,51 @@ fn trace_threads(phase: &str) {
 
 #[cfg(not(target_os = "linux"))]
 fn trace_threads(_phase: &str) {}
+
+#[cfg(test)]
+mod modulation_readback_tests {
+    use super::*;
+    // Native-format memory fixture for the statically inspected nine-word
+    // copy at 0x207a4; the proprietary engine is never loaded by this test.
+    unsafe extern "C" fn copy_fixture(matrix: *const u8, output: *mut f32) {
+        for n in 0..9 {
+            output
+                .add(n)
+                .write_unaligned(matrix.add(0x18 + n * 0x48).cast::<f32>().read_unaligned());
+        }
+    }
+    #[test]
+    fn nine_matrix_sources_keep_cv_rows_and_reject_absent_or_nonfinite_readback() {
+        let mut patch = vec![0u8; 0x3dc + 0x260];
+        let values = [-1., 0.25, -0.75, 0.875, 0.1, 0.2, 0.3, 0.4, 0.5];
+        for (n, v) in values.into_iter().enumerate() {
+            unsafe {
+                patch
+                    .as_mut_ptr()
+                    .add(0x3dc + 0x18 + n * 0x48)
+                    .cast::<f32>()
+                    .write_unaligned(v);
+            }
+        }
+        let result = unsafe { Engine::read_modulation(patch.as_ptr(), copy_fixture) }.unwrap();
+        assert_eq!(result, values.map(Some));
+        assert_eq!(result[super::super::abi::CV1_MOD_IDX as usize], Some(-0.75));
+        assert_eq!(result[super::super::abi::CV2_MOD_IDX as usize], Some(0.875));
+        assert_eq!(
+            unsafe { Engine::read_modulation(std::ptr::null(), copy_fixture) },
+            None
+        );
+        unsafe {
+            patch
+                .as_mut_ptr()
+                .add(0x3dc + 0xa8)
+                .cast::<f32>()
+                .write_unaligned(f32::NAN);
+        }
+        let invalid_cv = unsafe { Engine::read_modulation(patch.as_ptr(), copy_fixture) }.unwrap();
+        assert_eq!(invalid_cv[2], None);
+        assert_eq!(invalid_cv[0], Some(-1.));
+        assert_eq!(invalid_cv[1], Some(0.25));
+        assert_eq!(invalid_cv[3], Some(0.875));
+    }
+}

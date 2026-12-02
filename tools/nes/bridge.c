@@ -1,7 +1,7 @@
 /* GR-1 NES worker. SPDX-License-Identifier: MIT
  * FCEUmm runs here, never in the process which owns the proprietary synth.
- * stdin: bounded ROM length + bytes, then one NES button mask per frame.
- * stdout: G1FC handshake, then sample count + frame generation + mono f32 PCM.
+ * stdin: bounded ROM length + bytes, then one NES button mask per frame; bit31 adds 16 sound-tool RAM bytes.
+ * stdout: G1F2 handshake, then sample count + frame generation + mono f32 PCM.
  * The RGBA frame uses one anonymous shared-memory buffer (inherited fd 3).
  * All integers and floats on the wire are little endian. No audio device opens.
  */
@@ -162,6 +162,7 @@ int main(int argc, char **argv) {
     API(retro_set_audio_sample_batch); API(retro_set_input_poll); API(retro_set_input_state);
     API(retro_init); API(retro_load_game); API(retro_get_system_av_info); API(retro_run);
     API(retro_unload_game); API(retro_deinit);
+    API(retro_get_memory_data); API(retro_get_memory_size);
     p_retro_set_environment(environment); p_retro_set_video_refresh(video);
     p_retro_set_audio_sample(audio); p_retro_set_audio_sample_batch(audio_batch);
     p_retro_set_input_poll(poll_input); p_retro_set_input_state(input); p_retro_init();
@@ -170,8 +171,16 @@ int main(int argc, char **argv) {
     struct retro_system_av_info av;
     p_retro_get_system_av_info(&av);
     if (av.timing.sample_rate != 44100. || av.geometry.base_width != 256 || av.geometry.base_height != 240) return 9;
-    if (!transfer(wire, "G1FC", 4, true)) return 10;
+    if (!transfer(wire, "G1F2", 4, true)) return 10;
     while (word(&buttons, false)) {
+        if (buttons & 0x80000000u) {
+            uint8_t params[16];
+            if (!transfer(0, params, sizeof(params), false)) return 15;
+            uint8_t *ram = p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+            if (!ram || p_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) < 0x610) return 16;
+            memcpy(ram + 0x600, params, sizeof(params));
+            buttons &= 255;
+        }
         count = 0; invalid = false;
         p_retro_run();
         if (invalid || !count) return 11;

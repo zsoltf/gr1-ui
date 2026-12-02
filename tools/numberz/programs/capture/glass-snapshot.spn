@@ -1,0 +1,129 @@
+; NumberZ original. Two windowed grains from mono history, native32768Hz.
+; Grain phases and capture live entirely in the FV-1 program.
+mem history 16385
+; Glass: P0 grain16..125ms; P1 position0..375ms in500ms snapshot; P2 Live/Hold.
+skp run,3
+clr
+or $000100
+wrax REG30,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof -0.0008544921875,0.0009765625
+wrax REG2,0.0
+ldax POT1
+sof 1.00390625,0.0
+sof 0.375,0.0
+wrax REG3,0.0
+ldax POT2
+sof 1.0,-0.748046875
+skp neg,not_high
+sof 0.0,0.5
+wrax REG20,0.0
+not_high:
+ldax POT2
+sof 1.0,-0.2509765625
+skp gez,mode_ready
+clr
+wrax REG20,0.0
+mode_ready:
+ldax REG20
+rdax REG21,-1.0
+skp zro,2
+clr
+wrax REG22,0.0
+ldax REG20
+wrax REG21,0.0
+ldax REG20
+skp zro,write_live
+clr
+rda history+16384,1.0
+wra history,0.0
+clr
+skp zro,write_done
+write_live:
+ldax ADCL
+sof 0.5,0.0
+rdax ADCR,0.5
+wra history,0.0
+write_done:
+ldax REG20
+skp zro,select_live
+ldax REG22
+rdax REG3,-1.0
+and $3FFF00
+wrax REG23,0.0
+clr
+skp zro,select_done
+select_live:
+ldax REG3
+sof -1.0,0.5
+wrax REG23,0.0
+select_done:
+ldax REG0
+rdax REG2,1.0
+and $3FFFFF
+wrax REG0,0.0
+ldax REG0
+rdax REG1,-1.0
+skp gez,head0_ready
+ldax REG23
+wrax REG6,0.0
+head0_ready:
+ldax REG0
+sof 1.0,-0.25
+skp neg,head1_ready
+ldax REG1
+sof 1.0,-0.25
+skp gez,head1_ready
+ldax REG23
+wrax REG7,0.0
+head1_ready:
+ldax REG0
+wrax REG1,0.0
+ldax REG0
+sof 1.0,-0.25
+absa
+sof -2.0,0.5
+sof 1.99993896484375,0.0
+wrax REG8,1.0
+sof -1.0,0.5
+sof 1.0,0.5
+wrax REG9,0.0
+ldax REG6
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG8
+wrax REG10,0.0
+ldax REG7
+wrax ADDR_PTR,0.0
+rmpa 1.0
+mulx REG9
+wrax REG11,0.0
+ldax REG10
+rdax REG11,0.5
+wrax REG12,0.0
+ldax REG11
+rdax REG10,0.5
+wrax REG13,0.0
+ldax REG20
+skp zro,live_output
+ldax REG12
+wrax DACL,0.0
+ldax REG13
+wrax DACR,0.0
+clr
+skp zro,output_done
+live_output:
+ldax REG12
+sof 0.5,0.0
+rdax ADCL,0.5
+wrax DACL,0.0
+ldax REG13
+sof 0.5,0.0
+rdax ADCR,0.5
+wrax DACR,0.0
+output_done:
+ldax REG22
+rdax REG30,1.0
+and $3FFFFF
+wrax REG22,0.0

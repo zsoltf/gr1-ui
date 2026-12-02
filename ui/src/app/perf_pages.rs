@@ -6,7 +6,8 @@ use super::*;
 /// A row of the Performances list.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum SlotRow {
-    /// The working performance loaded from USB or Factory, pinned first.
+    /// The working performance loaded from outside the user slots (USB,
+    /// Factory or another folder such as an Internal backup), pinned first.
     Imported,
     Slot(usize),
 }
@@ -17,6 +18,10 @@ impl App {
     // ----- Performances -----
 
     pub(super) fn imported_working(&self) -> bool {
+        #[cfg(test)]
+        if self.test_imported {
+            return true;
+        }
         self.device.as_ref().is_some_and(|d| d.imported())
     }
     pub(super) fn perf_slot_rows(&self) -> Vec<SlotRow> {
@@ -86,7 +91,7 @@ impl App {
         };
         let Some(slot) = self.perf_focused_slot() else {
             let items = vec![item("Save to a slot", Some("Save"), false, Do::SaveToSlot)];
-            self.perf_sheet("Working: from USB or Factory".into(), items);
+            self.perf_sheet("Working: imported".into(), items);
             return;
         };
         let (name, empty) = self.slot_name(slot);
@@ -124,7 +129,7 @@ impl App {
 
     /// Run a sheet item or a panel verb on the focused row.
     pub(super) fn perf_do(&mut self, act: Do) {
-        let unsaved = self.patches.iter().any(|p| p.dirty);
+        let unsaved = self.working_unsaved();
         let working_loss = if unsaved {
             "Unsaved changes to the working performance are lost."
         } else {
@@ -291,6 +296,7 @@ impl App {
             | Do::NewFolder
             | Do::Open
             | Do::Unmount => self.perf_files_do(act),
+            Do::InstallUpdate(file) => self.perf_ask_install(file),
         }
     }
     /// A save into an empty or the working slot asks nothing (3.6).
@@ -460,7 +466,13 @@ impl App {
             return;
         }
         let result = match &mut self.device {
-            Some(d) => d.multi(|m| m.patchnums[part] = cell as i32),
+            Some(d) => {
+                let result = d.multi(|m| m.patchnums[part] = cell as i32);
+                // The engine reports the whole-multi apply a batch later;
+                // owe it, as device_action does, so Parts keeps its place.
+                self.engine_echo.append(&mut d.part_echo);
+                result
+            }
             None => {
                 self.parts[part] = cell;
                 Ok(())
@@ -543,6 +555,7 @@ impl App {
                     })
                     .collect();
                 self.performance_library[slot] = ("New".into(), empty);
+                self.performance_shared[slot] = Default::default();
                 self.performance_parts[slot] =
                     ([0, 1, 2, 3], [true, false, false, false], [100.; 4]);
                 Ok(())
@@ -561,6 +574,9 @@ impl App {
         }
         while self.performance_configs.len() <= slot {
             self.performance_configs.push(self.snapshots);
+        }
+        while self.performance_shared.len() <= slot {
+            self.performance_shared.push(Default::default());
         }
         while self.performance_snapshot.len() <= slot {
             self.performance_snapshot.push(0);

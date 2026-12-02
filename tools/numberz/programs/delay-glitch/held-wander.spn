@@ -1,0 +1,116 @@
+; NumberZ original: autonomous rate/direction traversal of a held500ms snapshot.
+; POT0 clock.5..8Hz, POT1 traversal span, POT2 Live<=.25/Hold>=.75.
+mem history 16384
+skp run,3
+clr
+or $000100
+wrax REG30,0.0
+ldax POT2
+sof 1.0,-0.748046875
+skp neg,not_high
+sof 0.0,0.5
+wrax REG20,0.0
+not_high:
+ldax POT2
+sof 1.0,-0.2509765625
+skp gez,mode_ready
+clr
+wrax REG20,0.0
+mode_ready:
+ldax REG20
+rdax REG21,-1.0
+skp zro,3
+clr
+wrax REG22,0.0
+wrax REG5,0.0
+ldax REG20
+wrax REG21,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof 0.0146484375,0.0009765625
+sof 0.0078125,0.0
+rdax REG0,1.0
+and $3FFFFF
+wrax REG0,1.0
+rdax REG1,-1.0
+skp gez,no_event
+ldax REG2
+sof 1.0,0.125
+and $3FFFFF
+wrax REG2,0.0
+ldax REG2
+mulx POT1
+sof 0.5,0.0625
+and $3FFFFF
+wrax REG5,0.0
+no_event:
+ldax REG0
+wrax REG1,0.0
+ldax POT1
+sof 1.0,-0.03125
+skp neg,unity
+ldax REG2
+sof 1.0,-0.125
+skp neg,unity
+sof 1.0,-0.125
+skp neg,reverse
+ldax POT1
+sof 1.0,-0.5
+skp neg,unity
+ldax REG2
+sof 1.0,-0.375
+skp neg,half
+ldax REG30
+sof -1.0,0.0
+wrax REG4,0.0
+clr
+skp zro,rate_done
+half:
+ldax REG30
+sof 0.5,0.0
+wrax REG4,0.0
+clr
+skp zro,rate_done
+reverse:
+ldax REG30
+rdax REG30,1.0
+wrax REG4,0.0
+clr
+skp zro,rate_done
+unity:
+clr
+wrax REG4,0.0
+rate_done:
+ldax REG4
+rdax REG30,-1.0
+wrax REG4,0.0
+ldax REG5
+rdax REG4,1.0
+and $3FFFFF
+wrax REG5,1.0
+rdax REG22,1.0
+and $3FFFFF
+maxx REG30,1.0
+wrax ADDR_PTR,0.0
+rmpa 1.0
+wrax REG24,0.0
+ldax REG20
+skp zro,write_live
+clr
+rda history+16384,1.0
+wra history,0.0
+clr
+skp zro,write_done
+write_live:
+ldax ADCL
+sof 0.5,0.0
+rdax ADCR,0.5
+wra history,0.0
+write_done:
+ldax REG22
+rdax REG30,1.0
+and $3FFFFF
+wrax REG22,0.0
+ldax REG24
+wrax DACL,0.0
+wrax DACR,0.0

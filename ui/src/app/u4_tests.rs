@@ -171,6 +171,61 @@ fn the_perf_root_opens_with_shift_perf_under_screen_five_and_resumes_its_page() 
 }
 
 #[test]
+fn parts_volume_panel_edits_keep_cancel_and_pickup_without_leaving_parts() {
+    let mut j = Journey::new();
+    j.app_mut().volumes = [80., 60., 40., 20.];
+    j.app_mut().enabled = [true, false, false, false];
+    let original_parts = j.app().parts;
+    for part in 0..2 {
+        j.app_mut().action(Action::OpenMenu(4, PARTS));
+        j.app_mut().perf.part_row = part + 1;
+        j.app_mut().perf.inside = None;
+        j.go(&[PRESS, PRESS]);
+        assert_eq!(
+            j.app().perf.grab.unwrap().field,
+            perf_root::Field::PartLevel(part)
+        );
+        let before = j.app().volumes[part];
+        j.turn(-5);
+        assert_eq!(j.app().volumes[part], before - 5.);
+        assert_eq!((j.app().tab, j.app().perf.page), (4, PARTS));
+        j.go(&[ESC]);
+        assert_eq!(j.app().volumes[part], before);
+        j.go(&[PRESS]);
+        j.turn(-3);
+        j.go(&[PRESS]);
+        assert_eq!(j.app().volumes[part], before - 3.);
+        assert_eq!((j.app().tab, j.app().perf.page), (4, PARTS));
+        j.go(&[ESC]);
+    }
+    // Desktop state substitutes native readback; the device pipe notification
+    // regression is observed separately by the guarded original-engine walk.
+    j.app_mut().system.insert("adsr_mode".into(), 2.);
+    j.app_mut().action(Action::Nav(0));
+    j.app_mut().assignment_context();
+    j.app_mut().action(Action::OpenMenu(4, PARTS));
+    j.app_mut().assignment_context();
+    let before = j.app().volumes[0];
+    for raw in [900, crate::panel::native_fader_raw(before / 100.)] {
+        j.app().assignment_input().pot(2, 2, raw);
+        j.app_mut().poll_assignment();
+        assert_eq!(
+            j.app().volumes[0],
+            before,
+            "pickup crossing consumes its report"
+        );
+    }
+    j.app().assignment_input().pot(2, 2, 220);
+    j.app_mut().poll_assignment();
+    assert_ne!(j.app().volumes[0], before);
+    assert_eq!((j.app().tab, j.app().perf.page), (4, PARTS));
+    assert_eq!(j.app().parts, original_parts);
+    assert_eq!(j.app().enabled, [true, false, false, false]);
+    j.go(&[(6, 0), (10, 0)]);
+    assert_eq!(j.app().tab, 0, "a real preset press still returns to Main");
+}
+
+#[test]
 fn j5_adds_part_two_with_preset_twelve_at_70_on_channel_2_in_ten_presses() {
     let mut j = Journey::new();
     // The last Perf page used was Parts.
@@ -205,7 +260,8 @@ fn j5_adds_part_two_with_preset_twelve_at_70_on_channel_2_in_ten_presses() {
     assert_eq!(j.app().volumes[1], 70.);
     j.go(&[PRESS]);
     assert!(j.app().perf.grab.is_none());
-    j.turn(1);
+    // Header On/Channel precede preset and Level in visible order.
+    j.turn(-2);
     j.go(&[PRESS]);
     j.turn(1);
     assert_eq!(j.app().get("midi2"), 2.);
@@ -375,7 +431,10 @@ fn j9_backs_up_performance03_and_two_sample_folders_to_usb_in_eight_presses() {
     );
     j.go(&[COPY]);
     assert_eq!(j.app().clipboard.len(), 3);
-    assert_eq!(j.app().toast, "Copied 3 items");
+    assert_eq!(
+        j.app().toast,
+        "Copied 3 items. Press Copy in a folder to paste"
+    );
     j.go(&[ESC]);
     assert!(j.app().perf.files.at_locations);
     assert!(j.app().perf.files.selection.is_empty());
@@ -709,7 +768,16 @@ fn system_choices_apply_on_select_numbers_and_brightness_restore_on_escape() {
     j.go(&[PRESS]);
     assert_eq!(j.app().get("adsr_mode"), 1.);
     // LED brightness: a number is live and Escape restores it.
-    j.turn(3);
+    let fields = j.app().perf_system_fields();
+    let at = fields
+        .iter()
+        .position(|f| *f == super::perf_root::Field::Setting(j.app().setting_index("adsr_mode")))
+        .unwrap();
+    let target = fields
+        .iter()
+        .position(|f| *f == super::perf_root::Field::Setting(j.app().setting_index("leds")))
+        .unwrap();
+    j.turn(target as i32 - at as i32);
     j.go(&[PRESS]);
     let leds = j.app().get("leds");
     j.turn(-5);
@@ -717,7 +785,17 @@ fn system_choices_apply_on_select_numbers_and_brightness_restore_on_escape() {
     j.go(&[ESC]);
     assert_eq!(j.app().get("leds"), leds);
     // A toggle flips on press.
-    j.turn(-1);
+    let target = fields
+        .iter()
+        .position(|f| *f == super::perf_root::Field::Setting(j.app().setting_index("invert")))
+        .unwrap();
+    j.turn(
+        target as i32
+            - fields
+                .iter()
+                .position(|f| *f == super::perf_root::Field::Setting(j.app().setting_index("leds")))
+                .unwrap() as i32,
+    );
     let invert = j.app().get("invert");
     j.go(&[PRESS]);
     assert_ne!(j.app().get("invert"), invert);
@@ -781,4 +859,228 @@ fn dark_perf_pages_and_sheets_draw_no_large_bright_fills() {
         j.go(&[PERF]);
     }
     assert_eq!(j.app().perf.page, PERFORMANCES, "the chord wraps around");
+}
+
+#[test]
+fn enabling_a_part_keeps_parts_through_the_engines_delayed_notifications() {
+    use crate::device::{abi::Multi, tests::run_on_native, toggle_part};
+    // The native multi matching the screen's parts, with these preset slots.
+    let native = |j: &Journey, patchnums| Multi {
+        patchnums,
+        partenables: j.app().enabled.map(i32::from),
+        stencilnr_in_focus: j.app().part as i32,
+        ..Multi::default()
+    };
+    // The engine's notifications a batch later, WIN_NOTIFY between them.
+    let report = |j: &mut Journey, events: &[(u8, u8)]| {
+        for event in events {
+            j.p.events(&[(9, 0), *event]);
+        }
+    };
+    // Each request runs as Device::multi does (device::tests::run_on_native:
+    // the request, the narrow branch, the engine as read statically); the
+    // device would append its expectation, as here.
+    let parts = |j: &Journey| (j.app().tab, j.app().perf.page, j.app().perf_context());
+    let mut j = Journey::new();
+    j.app_mut().enabled = [true, false, false, false];
+    j.app_mut().action(Action::OpenMenu(4, PARTS));
+    j.app_mut().perf.part_row = 2;
+    j.app_mut().perf.inside = None;
+    // Enter row 2, move to its On field and press, as the native trace did
+    // (ctx perf:Parts:row2:Some(0) at the press). Slots 0..3 as traced.
+    j.go(&[PRESS]);
+    j.turn(-10);
+    let row2 = (4, PARTS, j.app().perf_context());
+    assert_eq!(row2.2, "perf:Parts:row2:Some(0)");
+    let before = native(&j, [0, 1, 2, 3]);
+    j.go(&[PRESS]);
+    let run = run_on_native(&before, |m| toggle_part(m, 1));
+    assert_eq!(run.events, [(25, 2), (10, 1), (6, 0), (10, 0)], "b5118");
+    assert_eq!(native(&j, [0, 1, 2, 3]), run.desired, "part 2 on");
+    j.app_mut().engine_echo.extend(run.owed);
+    report(&mut j, &run.events);
+    assert_eq!(parts(&j), row2, "still Parts, same row and field");
+    assert!(j.app().engine_echo.is_empty());
+    // From here parts hold slots 5, 9, 2 and 7: SET_PRESET names slots.
+    let slots = [5, 9, 2, 7];
+    // Part 2 off with an encoder turn before the engine reports: the turn
+    // moves the field as usual and the report is still taken for the echo.
+    let before = native(&j, slots);
+    j.go(&[PRESS]);
+    let run = run_on_native(&before, |m| toggle_part(m, 1));
+    assert_eq!(native(&j, slots), run.desired, "part 2 off");
+    j.app_mut().engine_echo.extend(run.owed);
+    j.turn(1);
+    assert_ne!(j.app().perf_context(), row2.2, "the turn moved the field");
+    j.turn(-1);
+    report(&mut j, &run.events);
+    assert_eq!(parts(&j), row2, "turned back, still Parts");
+    assert!(j.app().engine_echo.is_empty());
+    // Part 2 on again, then part 1, which holds focus, off from its row.
+    let before = native(&j, slots);
+    j.go(&[PRESS]);
+    let run = run_on_native(&before, |m| toggle_part(m, 1));
+    j.app_mut().engine_echo.extend(run.owed);
+    report(&mut j, &run.events);
+    j.app_mut().perf.part_row = 1;
+    j.app_mut().perf.inside = None;
+    j.go(&[PRESS]);
+    j.turn(-10);
+    let row1 = (4, PARTS, j.app().perf_context());
+    assert_eq!(row1.2, "perf:Parts:row1:Some(0)");
+    assert_eq!(j.app().part, 0, "part 1 holds focus");
+    let before = native(&j, slots);
+    j.go(&[PRESS]);
+    let run = run_on_native(&before, |m| toggle_part(m, 0));
+    assert_eq!(
+        run.events,
+        [(25, 0), (10, 9), (6, 0), (10, 9)],
+        "one part left; part 2's slot"
+    );
+    assert_eq!(native(&j, slots), run.desired, "part 1 off");
+    assert_eq!(j.app().part, 1, "focus on part 2, the part still on");
+    j.app_mut().engine_echo.extend(run.owed);
+    report(&mut j, &run.events);
+    assert_eq!(parts(&j), row1, "focused disable keeps Parts");
+    assert!(j.app().engine_echo.is_empty());
+    // Part 1 on again; then focus moves back to part 1 alone (Action::Part's
+    // request): MAIN and part 1's slot.
+    let before = native(&j, slots);
+    j.go(&[PRESS]);
+    let run = run_on_native(&before, |m| toggle_part(m, 0));
+    j.app_mut().engine_echo.extend(run.owed);
+    report(&mut j, &run.events);
+    let before = native(&j, slots);
+    let run = run_on_native(&before, |m| m.stencilnr_in_focus = 0);
+    assert_eq!(run.events, [(6, 0), (10, 5)]);
+    j.app_mut().engine_echo.extend(run.owed);
+    report(&mut j, &run.events);
+    assert_eq!(parts(&j), row1, "focus keeps Parts");
+    assert!(j.app().engine_echo.is_empty());
+    // The player's own preset button still returns to Main, as stock does.
+    j.p.events(&[(6, 0), (10, 5)]);
+    assert_eq!(j.app().tab, 0);
+    // A preset press before the engine's report is the player's: Main.
+    j.app_mut().action(Action::OpenMenu(4, PARTS));
+    let before = native(&j, slots);
+    j.app_mut().action(Action::PartEnable(2));
+    let run = run_on_native(&before, |m| toggle_part(m, 2));
+    j.app_mut().engine_echo.extend(run.owed);
+    j.p.events(&[(6, 0), (10, 5)]);
+    assert_eq!(j.app().tab, 0, "a mismatch is never swallowed");
+    assert!(j.app().engine_echo.is_empty());
+}
+
+#[test]
+fn assigning_a_preset_keeps_parts_through_the_whole_multi_report() {
+    use crate::device::{abi::Multi, tests::run_on_native};
+    // The native multi matching the screen's parts.
+    let native = |j: &Journey| Multi {
+        patchnums: j.app().parts.map(|c| c as i32),
+        partenables: j.app().enabled.map(i32::from),
+        stencilnr_in_focus: j.app().part as i32,
+        ..Multi::default()
+    };
+    let parts = |j: &Journey| (j.app().tab, j.app().perf.page, j.app().perf_context());
+    let mut j = Journey::new();
+    j.app_mut().enabled = [true, false, false, false];
+    j.app_mut().parts = [0, 1, 2, 3];
+    j.app_mut().part = 0;
+    j.app_mut().action(Action::OpenMenu(4, PARTS));
+    // As traced: each row's preset field, grab, turn, push to set. The first
+    // two are the actual-device cases; the third has parts 1, 2 and 4 on
+    // with focus on part 2, where the report closes on part 4's slot.
+    let cases = [
+        (1, 0, 4, [(25, 0), (10, 4), (6, 0), (10, 4)].to_vec()),
+        (2, 1, 5, [(25, 0), (10, 4), (6, 0), (10, 4)].to_vec()),
+        (
+            4,
+            3,
+            6,
+            [(10, 4), (10, 5), (10, 6), (6, 0), (10, 6)].to_vec(),
+        ),
+    ];
+    for (row, part, cell, events) in cases {
+        if row == 4 {
+            j.app_mut().enabled = [true, true, false, true];
+            j.app_mut().part = 1;
+        }
+        j.app_mut().perf.part_row = row;
+        j.app_mut().perf.inside = None;
+        j.go(&[PRESS]);
+        j.turn(-10);
+        j.turn(2);
+        let at = (4, PARTS, j.app().perf_context());
+        assert_eq!(at.2, format!("perf:Parts:row{row}:Some(1)"));
+        let before = native(&j);
+        j.go(&[PRESS]);
+        j.turn((cell - j.app().parts[part]) as i32);
+        j.go(&[PRESS]);
+        assert_eq!(j.app().parts[part], cell, "preset assigned");
+        assert_eq!(parts(&j), at, "set, same row and field");
+        // Device::multi runs full apply for it; perf_assign owes the report.
+        let run = run_on_native(&before, |m| m.patchnums[part] = cell as i32);
+        assert!(!run.narrow);
+        assert_eq!(native(&j), run.desired);
+        assert_eq!(run.reached, run.desired, "the requested focus is kept");
+        assert_eq!(run.events, events);
+        j.app_mut().engine_echo.extend(run.owed);
+        // The report a batch later, split with WIN_NOTIFY between.
+        j.p.events(&[(9, 0)]);
+        for pair in run.events.chunks(2) {
+            j.p.events(pair);
+            j.p.events(&[(9, 0)]);
+        }
+        assert_eq!(parts(&j), at, "still Parts after the report");
+        assert!(j.app().engine_echo.is_empty());
+    }
+    // The player's own preset button still returns to Main.
+    j.p.events(&[(6, 0), (10, 4)]);
+    assert_eq!(j.app().tab, 0);
+}
+
+#[test]
+fn choosing_a_multi_keeps_parts_through_the_engines_report() {
+    // remaining-parts-multi-1/2/3: choosing another Multi in Perf > Parts
+    // returned to Main once the engine reported its multitimbral walk.
+    use crate::device::{abi::Multi, tests::select_multi_on_native};
+    let mut j = Journey::new();
+    j.app_mut().action(Action::OpenMenu(4, PARTS));
+    j.app_mut().perf.part_row = 0;
+    j.app_mut().perf.inside = None;
+    let multi = |patchnums: [i32; 4], partenables: [i32; 4], focus| Multi {
+        patchnums,
+        partenables,
+        stencilnr_in_focus: focus,
+        ..Multi::default()
+    };
+    let previous = multi([0, 1, 2, 3], [1, 0, 0, 0], 0);
+    for (n, next) in [
+        multi([4, 5, 6, 7], [1, 1, 0, 0], 0),
+        multi([9, 2, 30, 7], [0, 1, 0, 1], 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Select grabs the Multi field, a turn picks another, Select applies.
+        let before = j.app().snapshot;
+        j.go(&[PRESS]);
+        j.turn(1);
+        j.go(&[PRESS]);
+        assert_ne!(j.app().snapshot, before, "multi {n} chosen");
+        assert!(j.app().perf.grab.is_none(), "the editor closed");
+        let run = select_multi_on_native(&previous, &next);
+        j.app_mut().engine_echo.extend(run.owed);
+        j.p.events(&[(9, 0)]);
+        for pair in run.events.chunks(2) {
+            j.p.events(pair);
+            j.p.events(&[(9, 0)]);
+        }
+        assert_eq!((j.app().tab, j.app().perf.page), (4, PARTS), "still Parts");
+        assert_eq!(j.app().perf.part_row, 0, "on the Multi row");
+        assert!(j.app().engine_echo.is_empty());
+    }
+    // The player's preset button still returns to Main.
+    j.p.events(&[(6, 0), (10, 4)]);
+    assert_eq!(j.app().tab, 0);
 }

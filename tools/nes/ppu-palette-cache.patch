@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+--- a/src/ppu.c
++++ b/src/ppu.c
+@@ -155,0 +156,5 @@
++/* Derived only from these 16 bytes, sampled at the existing RefreshLine call
++ * after priority bits are applied. Comparing the full key also covers palette
++ * aliases, reset and state reload without separate invalidation hooks. */
++static uint8_t fceu_bg_pair_palette[16];
++static int fceu_bg_pair_valid;
+@@ -159,0 +165,4 @@
++	if (fceu_bg_pair_valid && !memcmp(fceu_bg_pair_palette, PALRAM, 16))
++		return;
++	memcpy(fceu_bg_pair_palette, PALRAM, 16);
++	fceu_bg_pair_valid = 1;

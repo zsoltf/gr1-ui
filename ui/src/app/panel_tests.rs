@@ -143,10 +143,10 @@ fn first_encoder_report_after_restart_does_not_jump_the_menu() {
     // The device's retained MCU count was 65460 (-76), with inversion on.
     // A fresh native engine subtracts zero and emits +76 on the first turn.
     let mut p = Panel::cold();
-    p.events(&[(13, 0), (5, 76)]);
+    p.events(&[(13, 0), (13, 0), (5, 76)]);
     let items = p.app.page_items(p.app.patch_ui.page);
     assert_eq!(p.app.patch_active(), items[0]);
-    p.events(&[(5, 1)]);
+    p.events(&[(7, 0), (5, 1)]); // Enter controls after first-press header focus.
     assert_eq!(p.app.patch_active(), items[1]);
     // The same rule in the Perf root.
     let mut p = Panel::cold();
@@ -169,7 +169,7 @@ fn panel_batch_can_grab_keep_choose_continue_and_return_to_the_strip() {
     let mut p = Panel::new();
     p.app.patch_ui.page = patch_root::PLAY; // Resume the page this journey edits.
                                             // A complete open/turn/grab/turn/keep sequence in one native poll batch.
-    p.events(&[(13, 0), (5, 2), (7, 0), (5, 1), (7, 0)]);
+    p.events(&[(13, 0), (13, 0), (7, 0), (5, 2), (7, 0), (5, 1), (7, 0)]);
     assert_eq!(p.app.get("patch_volume"), 81.);
     assert!(p.app.live.is_none());
     // A choice in the same batch: grab, turn, keep; then continue turning.
@@ -177,7 +177,7 @@ fn panel_batch_can_grab_keep_choose_continue_and_return_to_the_strip() {
     assert_eq!(p.app.get("sample_mode"), 1.);
     let spawn = patch_root::Item::Setting(p.app.setting_index("spawn"));
     assert_eq!(p.app.patch_active(), spawn);
-    p.events(&[(14, 0)]);
+    p.events(&[(13, 0)]);
     assert!(p.app.patch_ui.on_strip);
     p.events(&[(14, 0), (5, 1), (7, 0)]);
     assert_eq!(p.app.tab, 0);
@@ -232,7 +232,7 @@ fn waveform_drag_uses_the_new_full_width_geometry() {
 fn numeric_edit_cancel_preserves_its_origin() {
     // A MIDI channel, on the Parts page: grabbed, turned, Escape restores.
     let mut p = Panel::new();
-    p.events(&[(12, 0), (12, 0), (12, 0), (5, 1), (7, 0), (5, 1), (7, 0)]);
+    p.events(&[(12, 0), (12, 0), (12, 0), (5, 1), (7, 0), (5, 254), (7, 0)]);
     let original = p.app.get("midi1");
     p.events(&[(5, 2)]);
     assert_ne!(p.app.get("midi1"), original);
@@ -569,5 +569,64 @@ fn cv_destination_and_amount_feedback_preserves_other_routes_and_rebases_on_reca
             p.events(&[(10, 0), (16, 1)]);
             assert!(p.app.readout_target().is_none());
         }
+    }
+}
+
+#[test]
+fn appearance_previews_each_skin_while_turning_and_saves_only_on_select() {
+    use crate::appearance::Theme;
+    let mut p = Panel::new();
+    p.app.appearance.theme = Theme::Dark;
+    // Perf five times reaches System, which opens on Appearance.
+    p.events(&[(12, 0), (12, 0), (12, 0), (12, 0), (12, 0)]);
+    assert_eq!(p.app.perf.page, 4);
+    p.events(&[(7, 0), (5, 2)]);
+    assert_eq!(
+        p.app.appearance.theme,
+        Theme::CHOICES[2],
+        "turning restyles at once"
+    );
+    assert_eq!(p.painter.theme, Theme::CHOICES[2]);
+    p.events(&[(14, 0)]);
+    assert_eq!(
+        p.app.appearance.theme,
+        Theme::Dark,
+        "Escape restores the skin"
+    );
+    for (n, skin) in Theme::CHOICES.iter().enumerate().skip(1) {
+        p.events(&[(7, 0), (5, n as u8), (7, 0)]);
+        assert_eq!(p.app.appearance.theme, *skin, "Select keeps {skin:?}");
+        assert_eq!(
+            Theme::parse(skin.name()),
+            Ok(*skin),
+            "{skin:?} saves by name"
+        );
+        p.events(&[(7, 0), (5, (-(n as i8)) as u8), (7, 0)]);
+        assert_eq!(p.app.appearance.theme, Theme::Dark);
+    }
+}
+
+#[test]
+fn every_skin_keeps_the_classic_main_with_envelope_grain_and_lfo_controls() {
+    use crate::appearance::MainLayout;
+    for theme in crate::appearance::Theme::CHOICES {
+        let mut p = Panel::new();
+        p.app.appearance.theme = theme;
+        p.app.render(&mut p.painter);
+        assert_eq!(p.painter.interface, theme.interface(), "{theme:?}");
+        let op = |p: &Panel, name: &str| {
+            p.app
+                .hits
+                .iter()
+                .find(|h| matches!(h.a, Action::Op(n) if n == name))
+                .map(|h| h.r)
+        };
+        for name in ["envelope", "grain_window", "lfo1", "lfo2", "cv1", "cv2"] {
+            assert!(op(&p, name).is_some(), "{theme:?} Main reaches {name}");
+        }
+        let envelope = op(&p, "envelope").unwrap();
+        // Every skin keeps the classic Main: the column right of the waveform.
+        assert_eq!(theme.interface().main, MainLayout::Classic);
+        assert_eq!(envelope.0, 552, "{theme:?}");
     }
 }

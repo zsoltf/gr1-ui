@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 pub const KEY: &str = "gr1_ui_macros";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target(pub usize);
-const TARGETS: [(&str, &str, f32, f32, f32, &str); 9] = [
+const TARGETS: [(&str, &str, f32, f32, f32, &str); 28] = [
     ("position", "Position", 0., 100., 0.1, "%"),
     ("size", "Grain Size", 5., 5000., 1., "ms"),
     ("spray", "Spray", 0., 100., 0.1, "%"),
@@ -15,21 +15,81 @@ const TARGETS: [(&str, &str, f32, f32, f32, &str); 9] = [
     ("cutoff", "Cutoff", 0., 20000., 10., "Hz"),
     ("resonance", "Resonance", 0., 100., 1., "%"),
     ("pitch", "Pitch", -12., 12., 0.01, "st"),
+    ("rings_note", "Resonate Pitch", 24., 96., 0.1, "st"),
+    ("rings_structure", "Resonate Structure", 0., 100., 1., "%"),
+    ("rings_brightness", "Resonate Brightness", 0., 100., 1., "%"),
+    ("rings_damping", "Resonate Damping", 0., 100., 1., "%"),
+    ("rings_position", "Resonate Position", 0., 100., 1., "%"),
+    ("rings_mix", "Resonate Mix", 0., 100., 1., "%"),
+    ("rings_width", "Resonate Width", 0., 100., 1., "%"),
+    ("motion_tides_rate", "Drift Rate", 0.01, 10., 0.01, "Hz"),
+    ("motion_tides_slope", "Drift Slope", 0., 100., 1., "%"),
+    ("motion_tides_shape", "Drift Shape", 0., 100., 1., "%"),
+    ("motion_tides_smooth", "Drift Smooth", 0., 100., 1., "%"),
+    ("motion_tides_shift", "Drift Shift", 0., 100., 1., "%"),
+    ("motion_marbles_rate", "Scatter Rate", 0.01, 10., 0.01, "Hz"),
+    ("motion_marbles_bias", "Scatter Bias", 0., 100., 1., "%"),
+    ("motion_marbles_spread", "Scatter Spread", 0., 100., 1., "%"),
+    ("motion_marbles_steps", "Scatter Steps", 0., 100., 1., "%"),
+    ("motion_marbles_loop", "Scatter Loop", 0., 100., 1., "%"),
+    ("motion_marbles_length", "Scatter Length", 1., 16., 1., ""),
+    ("motion_marbles_jitter", "Scatter Jitter", 0., 100., 1., "%"),
 ];
 impl Target {
-    pub const COUNT: usize = TARGETS.len();
+    pub const COUNT: usize = TARGETS.len() + crate::post_fx::MOD_IDS.len();
+    pub const NATIVE_COUNT: usize = 9;
+    pub const RINGS_END: usize = 16;
+    pub const MOTION_END: usize = 28;
+    fn data(self) -> (&'static str, &'static str, f32, f32, f32, &'static str) {
+        if self.0 < Self::MOTION_END {
+            return TARGETS[self.0];
+        }
+        let n = self.0 - Self::MOTION_END;
+        let (lo, hi, step) = crate::post_fx::range(crate::post_fx::MOD_INDICES[n]);
+        (
+            crate::post_fx::MOD_IDS[n],
+            crate::post_fx::MOD_NAMES[n],
+            lo,
+            hi,
+            step,
+            if n == 11 {
+                "ms"
+            } else if n == 28 {
+                "dB"
+            } else {
+                "%"
+            },
+        )
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        (0..Self::COUNT).map(Self).find(|t| t.id() == id)
+    }
     pub fn id(self) -> &'static str {
-        TARGETS[self.0].0
+        self.data().0
     }
     pub fn name(self) -> &'static str {
-        TARGETS[self.0].1
+        self.data().1
     }
     pub fn range(self) -> (f32, f32, f32) {
-        let s = TARGETS[self.0];
+        let s = self.data();
         (s.2, s.3, s.4)
     }
+    /// A signed route depth showing one step of the target: Scan (0.01)
+    /// "+0.01", Density (0.1) "+0.1", Cutoff (10) "+10".
+    pub fn depth_text(self, amount: f32) -> String {
+        let step = self.range().2;
+        let decimals = (0..3usize)
+            .find(|d| {
+                let scaled = step * 10f32.powi(*d as i32);
+                (scaled - scaled.round()).abs() < 1e-3
+            })
+            .unwrap_or(3);
+        // Zero has no sign to show.
+        let amount = if amount == 0. { 0. } else { amount };
+        format!("{amount:+.decimals$}")
+    }
     pub fn text(self, v: f32) -> String {
-        let s = TARGETS[self.0];
+        let s = self.data();
         format!("{:.*} {}", if s.4 < 1. { 2 } else { 0 }, v, s.5)
     }
     /// Native virtual pot identities after map_virtual_pots (pinned 3.4.4).
@@ -226,7 +286,11 @@ impl Macro {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Bank(pub [Macro; 4]);
+pub struct Bank(
+    pub [Macro; 4],
+    pub crate::resonator::Sound,
+    pub crate::motion::Bank,
+);
 impl Bank {
     pub fn offsets(&self, seconds: f64, slot: usize) -> [f32; Target::COUNT] {
         let mut out = [0.; Target::COUNT];
@@ -252,7 +316,17 @@ impl Bank {
         } else {
             1
         };
-        json!({"version":version,"macros":self.0.iter().map(|m| json!({"value":m.value,"bipolar":m.bipolar,"lfo":{"enabled":m.lfo.enabled,"rate":m.lfo.rate,"shape":m.lfo.shape,"depth":m.lfo.depth,"seed":m.lfo.seed},"routes":m.routes.iter().map(|r| json!({"target":r.target.map(Target::id),"amount":r.amount})).collect::<Vec<_>>()})).collect::<Vec<_>>()}).to_string()
+        json!({"version":version,"resonator":self.1.encode(),"motion":self.2.encode(),"macros":self.0.iter().map(|m| json!({"value":m.value,"bipolar":m.bipolar,"lfo":{"enabled":m.lfo.enabled,"rate":m.lfo.rate,"shape":m.lfo.shape,"depth":m.lfo.depth,"seed":m.lfo.seed},"routes":m.routes.iter().map(|r| {
+            if r.target.is_some_and(|t| t.id().starts_with("post_numberz_")) {
+                json!({"target":null,"amount":0.,"numberz_target":r.target.map(Target::id),"numberz_amount":r.amount})
+            } else if r.target.is_some_and(|t| t.0 >= Target::MOTION_END) {
+                json!({"target":null,"amount":0.,"post_target":r.target.map(Target::id),"post_amount":r.amount})
+            } else if r.target.is_some_and(|t| t.0 >= Target::RINGS_END) {
+                json!({"target":null,"amount":0.,"motion_target":r.target.map(Target::id),"motion_amount":r.amount})
+            } else if r.target.is_some_and(|t| t.0 >= Target::NATIVE_COUNT) {
+                json!({"target":null,"amount":0.,"host_target":r.target.map(Target::id),"host_amount":r.amount})
+            } else { json!({"target":r.target.map(Target::id),"amount":r.amount}) }
+        }).collect::<Vec<_>>()})).collect::<Vec<_>>()}).to_string()
     }
     pub fn decode(text: &str) -> Self {
         Self::parse(text).unwrap_or_default()
@@ -273,6 +347,8 @@ impl Bank {
             .filter(|a| a.len() == 4)
             .ok_or("Expected four macros")?;
         let mut bank = Self::default();
+        bank.1 = crate::resonator::Sound::parse(&v["resonator"])?;
+        bank.2 = crate::motion::Bank::parse(&v["motion"])?;
         for (m, entry) in bank.0.iter_mut().zip(entries) {
             m.bipolar = match entry.get("bipolar") {
                 None => false,
@@ -302,16 +378,23 @@ impl Bank {
                 .ok_or("Expected four routes")?;
             let mut used = Vec::new();
             for (r, row) in m.routes.iter_mut().zip(routes) {
-                r.target = if row["target"].is_null() {
+                let (target_key, amount_key) = if row.get("numberz_target").is_some() {
+                    ("numberz_target", "numberz_amount")
+                } else if row.get("post_target").is_some() {
+                    ("post_target", "post_amount")
+                } else if row.get("motion_target").is_some() {
+                    ("motion_target", "motion_amount")
+                } else if row.get("host_target").is_some() {
+                    ("host_target", "host_amount")
+                } else {
+                    ("target", "amount")
+                };
+                let target_value = &row[target_key];
+                r.target = if target_value.is_null() {
                     None
                 } else {
-                    let id = row["target"].as_str().ok_or("Invalid target")?;
-                    let t = Target(
-                        TARGETS
-                            .iter()
-                            .position(|s| s.0 == id)
-                            .ok_or("Unknown macro target")?,
-                    );
+                    let id = target_value.as_str().ok_or("Invalid target")?;
+                    let t = Target::from_id(id).ok_or("Unknown macro target")?;
                     if used.contains(&t) {
                         return Err("Duplicate macro target".into());
                     }
@@ -325,7 +408,7 @@ impl Bank {
                         b - a
                     })
                     .unwrap_or(0.);
-                r.amount = number(&row["amount"], -limit, limit)?;
+                r.amount = number(&row[amount_key], -limit, limit)?;
             }
         }
         Ok(bank)
@@ -344,11 +427,11 @@ fn number(v: &Value, lo: f32, hi: f32) -> Result<f32, String> {
 /// value is a knob/MIDI edit of the base, never an offset to the previous frame.
 #[derive(Clone, Default)]
 pub struct Runtime {
-    base: [f32; Target::COUNT],
-    applied: [Option<f32>; Target::COUNT],
+    base: [f32; Target::NATIVE_COUNT],
+    applied: [Option<f32>; Target::NATIVE_COUNT],
 }
 impl Runtime {
-    pub fn observe(&mut self, raw: [f32; Target::COUNT]) {
+    pub fn observe(&mut self, raw: [f32; Target::NATIVE_COUNT]) {
         for (i, v) in raw.into_iter().enumerate() {
             if v.is_finite() && self.applied[i].map(f32::to_bits) != Some(v.to_bits()) {
                 self.base[i] = v;
@@ -356,10 +439,11 @@ impl Runtime {
             }
         }
     }
-    pub fn base(&self) -> [f32; Target::COUNT] {
+    pub fn base(&self) -> [f32; Target::NATIVE_COUNT] {
         self.base
     }
-    pub fn desired(&self, offsets: [f32; Target::COUNT]) -> [f32; Target::COUNT] {
+    pub fn desired<const N: usize>(&self, offsets: [f32; N]) -> [f32; Target::NATIVE_COUNT] {
+        assert!(N >= Target::NATIVE_COUNT);
         std::array::from_fn(|i| {
             let t = Target(i);
             let offset = offsets[i];
@@ -374,26 +458,73 @@ impl Runtime {
     pub fn wrote(&mut self, i: usize, value: f32) {
         self.applied[i] = Some(value);
     }
-    pub fn strip(&self, state: &mut Ipc) {
+    pub fn strip(&self, state: &mut Ipc) -> bool {
         // Preserve exact native base bits, including legacy values outside UI ranges.
-        state.sample_pos = self.base[0];
-        state.grain_size = self.base[1];
-        state.grain_spray = self.base[2];
-        state.grain_dens = self.base[3];
-        state.grain_scan = self.base[4];
-        state.grain_panspray = self.base[5];
-        state.cutoff = self.base[6];
-        state.resonance = self.base[7];
-        state.sample_tune = self.base[8];
+        let fields = [
+            &mut state.sample_pos,
+            &mut state.grain_size,
+            &mut state.grain_spray,
+            &mut state.grain_dens,
+            &mut state.grain_scan,
+            &mut state.grain_panspray,
+            &mut state.cutoff,
+            &mut state.resonance,
+            &mut state.sample_tune,
+        ];
+        let mut changed = false;
+        for (field, base) in fields.into_iter().zip(self.base) {
+            changed |= *field != base;
+            *field = base;
+        }
+        changed
     }
     pub fn reset(&mut self) {
-        self.applied = [None; Target::COUNT];
+        self.applied = [None; Target::NATIVE_COUNT];
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strip_reports_only_nine_base_changes_and_preserves_exact_values() {
+        let mut runtime = Runtime::default();
+        let raw = [-0., 0.018, 0.22, 8., -0.5, 0.4, 8000., 0.2, 1.5];
+        runtime.observe(raw);
+        let mut state = Ipc::default();
+        state.attack_time = f32::NAN;
+        assert!(runtime.strip(&mut state));
+        let actual = [
+            state.sample_pos,
+            state.grain_size,
+            state.grain_spray,
+            state.grain_dens,
+            state.grain_scan,
+            state.grain_panspray,
+            state.cutoff,
+            state.resonance,
+            state.sample_tune,
+        ];
+        assert_eq!(actual.map(f32::to_bits), raw.map(f32::to_bits));
+        assert!(
+            !runtime.strip(&mut state),
+            "unrelated NaN must not invalidate nine unchanged bases"
+        );
+        state.sample_pos = 0.;
+        assert!(
+            !runtime.strip(&mut state),
+            "same numeric zero follows existing PartialEq behavior"
+        );
+        assert_eq!(state.sample_pos.to_bits(), (-0f32).to_bits());
+        state.grain_size = f32::NAN;
+        assert!(runtime.strip(&mut state));
+        assert_eq!(state.grain_size.to_bits(), raw[1].to_bits());
+        runtime.observe([f32::NAN; 9]);
+        assert!(
+            !runtime.strip(&mut state),
+            "unavailable raw values retain valid bases"
+        );
+    }
     #[test]
     fn random_holds_each_step_and_repeats_the_seeded_loop_without_polling_state() {
         let l = Lfo {
@@ -723,5 +854,60 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         value["macros"][0]["routes"][1] = value["macros"][0]["routes"][0].clone();
         assert!(Bank::parse(&value.to_string()).is_err());
+    }
+}
+
+/// Add active presets once: the one shared section is never selected by focus.
+pub fn shared_offsets<'a>(
+    banks: impl IntoIterator<Item = (usize, &'a Bank)>,
+    seconds: f64,
+) -> [f32; Target::COUNT] {
+    let mut seen = [false; 32];
+    let mut sum = [0.; Target::COUNT];
+    for (slot, bank) in banks {
+        if slot >= seen.len() || seen[slot] {
+            continue;
+        }
+        seen[slot] = true;
+        let offsets = bank.offsets(seconds, slot);
+        for i in Target::NATIVE_COUNT..Target::COUNT {
+            sum[i] += offsets[i];
+        }
+    }
+    sum
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+    #[test]
+    fn shared_offsets_sum_active_presets_once_and_leave_native_destinations_per_preset() {
+        let mut a = Bank::default();
+        let mut b = Bank::default();
+        a.0[0].value = 100.;
+        a.0[0].routes[0] = Mapping {
+            target: Some(Target(10)),
+            amount: 20.,
+        };
+        b.0[0].value = 50.;
+        b.0[0].routes[0] = Mapping {
+            target: Some(Target(10)),
+            amount: -10.,
+        };
+        b.0[0].routes[1] = Mapping {
+            target: Some(Target(0)),
+            amount: 33.,
+        };
+        let offsets = shared_offsets([(0, &a), (1, &b), (0, &a)], 0.);
+        assert_eq!(offsets[10], 15.);
+        assert_eq!(offsets[0], 0.);
+        let sums = offsets[Target::NATIVE_COUNT..Target::RINGS_END]
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            crate::resonator::Sound::default().effective("rings_structure", sums),
+            Some(50.)
+        );
+        assert_eq!(a.1, crate::resonator::Sound::default());
     }
 }

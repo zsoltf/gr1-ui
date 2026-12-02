@@ -101,6 +101,7 @@ impl Device {
         }
         self.capture()?;
         self.dirty[slot] = true;
+        self.view.patch(slot);
         Ok(())
     }
 }

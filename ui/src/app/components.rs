@@ -105,7 +105,7 @@ pub(super) fn draw_list(
         let top = if focused { y + 2 } else { y };
         if focused {
             p.round_rect(Rect(8, top, 776, 58), 3, RAISED);
-            p.rect(Rect(8, top, 3, 58), BLUE);
+            super::rack::brackets(p, Rect(8, top, 776, 58), VALUE_FOCUS);
         }
         let text_y = top + 6;
         // A selected row is tinted and its box checked .
@@ -178,7 +178,13 @@ pub(super) fn draw_list(
             20,
             right - label_x - if r.current { 72 } else { 0 },
             &r.label,
-            if r.dim { INK3 } else { INK },
+            if focused {
+                VALUE_FOCUS
+            } else if r.dim {
+                INK3
+            } else {
+                INK
+            },
         );
         if r.current {
             p.text_in(Face::Condensed, end + 10, text_y + 4, 16, "Current", BLUE);
@@ -227,11 +233,11 @@ pub(super) fn keycap(
     color: Color,
     bg: Color,
 ) -> i32 {
-    let width = p.width_in(Face::Condensed, label, 14).round() as i32 + 12;
+    let width = p.width_in(Face::Condensed, label, 13).round() as i32 + 12;
     let r = Rect(right - width, top, width, 20);
     p.round_rect(r, 3, color);
     p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 2, bg);
-    p.text_in(Face::Condensed, r.0 + 6, top + 1, 14, label, color);
+    p.text_in(Face::Condensed, r.0 + 6, top + 1, 13, label, color);
     r.0
 }
 
@@ -256,34 +262,6 @@ pub(super) fn chip(p: &mut Painter, r: Rect, label: &str, lit: bool) {
 }
 
 /// A button of a sheet or confirmation; focus is a blue frame on blue wash.
-pub(super) fn button(
-    p: &mut Painter,
-    r: Rect,
-    label: &str,
-    focused: bool,
-    color: Color,
-    key: Option<(&str, Color)>,
-) {
-    if focused {
-        p.round_rect(r, 4, BLUE);
-        p.round_rect(Rect(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4), 3, BLUE_WASH);
-    } else {
-        p.round_rect(r, 4, OUTLINE);
-        p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 3, RAISED);
-    }
-    p.text_in(
-        if focused { Face::Bold } else { Face::Condensed },
-        r.0 + 16,
-        r.1 + 13,
-        20,
-        label,
-        color,
-    );
-    if let Some((key, key_color)) = key {
-        let bg = if focused { BLUE_WASH } else { RAISED };
-        keycap(p, r.0 + r.2 - 16, r.1 + 16, key, key_color, bg);
-    }
-}
 
 /// One action of a sheet as drawn.
 pub(super) struct SheetLine<'a> {
@@ -333,7 +311,7 @@ pub(super) fn draw_sheet(
         let focused = i == focus;
         if focused {
             p.round_rect(Rect(x + 6, y, 320, 36), 3, BLUE_WASH);
-            p.rect(Rect(x + 6, y, 3, 36), BLUE);
+            super::rack::brackets(p, Rect(x + 6, y, 320, 36), VALUE_FOCUS);
         }
         p.fit_in(
             if focused { Face::Bold } else { Face::Condensed },
@@ -342,7 +320,13 @@ pub(super) fn draw_sheet(
             20,
             if item.keycap.is_some() { 230 } else { 300 },
             item.label,
-            if item.destructive { RED } else { INK },
+            if item.destructive {
+                RED
+            } else if focused {
+                VALUE_FOCUS
+            } else {
+                INK
+            },
         );
         if let Some(key) = item.keycap {
             keycap(
@@ -361,12 +345,32 @@ pub(super) fn draw_sheet(
 /// A confirmation : what happens, what is lost, Cancel and the
 /// verb. Beside a list row it takes the sheet's place; else it is centered.
 pub(super) fn draw_confirm(p: &mut Painter, c: &Confirm, beside_row: bool) {
-    let x = if beside_row { 452 } else { 234 };
+    let x = if beside_row { 190 } else { 190 };
     draw_question(p, x, &c.lines, &c.loss, &c.verb, c.keycap, c.on_verb);
 }
 
 /// The confirmation's box with its left edge at `x`; Cancel or the verb
 /// (`on_verb`) is focused, and `keycap` names the panel button that confirms.
+/// A full-screen notice for an operation that must not be interrupted, such
+/// as installing an update: the screen stays on it until the GR-1 restarts.
+pub(super) fn draw_notice(p: &mut Painter, title: &str, lines: &[&str]) {
+    p.dim(Rect(0, 0, 800, 480), 0.15);
+    let r = Rect(120, 120, 560, 240);
+    p.round_rect(r, 8, BLUE);
+    p.round_rect(Rect(123, 123, 554, 234), 6, PLATE);
+    p.fit_in(Face::Bold, 152, 160, 28, 496, title, INK);
+    for (i, line) in lines.iter().enumerate() {
+        p.fit_in(
+            if i == 0 { Face::Bold } else { Face::Regular },
+            152,
+            226 + i as i32 * 36,
+            if i == 0 { 22 } else { 18 },
+            496,
+            line,
+            if i == 0 { BLUE } else { INK2 },
+        );
+    }
+}
 pub(super) fn draw_question(
     p: &mut Painter,
     x: i32,
@@ -376,120 +380,249 @@ pub(super) fn draw_question(
     keycap: &str,
     on_verb: bool,
 ) {
-    let r = Rect(x, 150, 332, 220);
-    p.round_rect(r, 4, OUTLINE);
-    p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 3, RAISED);
-    for (i, line) in lines.iter().enumerate().take(3) {
+    let x = if (0..=380).contains(&x) { x } else { 190 };
+    p.dim(Rect(0, 0, 800, 480), 0.2);
+    let r = Rect(x, 144, 420, 210);
+    p.round_rect(r, 6, RED);
+    p.round_rect(Rect(x + 2, 146, 416, 206), 5, PLATE);
+    for (i, line) in lines.iter().take(3).enumerate() {
         p.fit_in(
-            if i == 0 { Face::Bold } else { Face::Condensed },
-            x + 18,
-            164 + i as i32 * 26,
-            20,
-            296,
+            if i == 0 { Face::Bold } else { Face::Regular },
+            x + 24,
+            162 + i as i32 * 28,
+            if i == 0 { 20 } else { 18 },
+            372,
             line,
             INK,
         );
     }
-    for (i, line) in wrap(p, loss, 296).iter().take(2).enumerate() {
-        p.text_in(Face::Condensed, x + 18, 250 + i as i32 * 19, 16, line, INK2);
+    for (i, line) in wrap(p, loss, 372).iter().take(2).enumerate() {
+        p.fit_in(
+            Face::Condensed,
+            x + 24,
+            252 + i as i32 * 19,
+            16,
+            372,
+            line,
+            INK2,
+        );
     }
-    button(
+    let cancel = Rect(x + 24, 300, 172, 34);
+    let replace = Rect(x + 220, 300, 176, 34);
+    key_button(p, cancel, "Cancel", "Esc", !on_verb, false);
+    key_button(p, replace, verb, keycap, on_verb, true);
+    super::rack::brackets(
         p,
-        Rect(x + 12, 298, 140, 52),
-        "Cancel",
-        !on_verb,
-        if on_verb { INK } else { BLUE },
-        None,
+        Rect(
+            if on_verb { replace.0 } else { cancel.0 } - 4,
+            296,
+            if on_verb { replace.2 } else { cancel.2 } + 8,
+            42,
+        ),
+        VALUE_FOCUS,
     );
-    let key = (!keycap.is_empty()).then_some((keycap, RED));
-    button(p, Rect(x + 164, 298, 156, 52), verb, on_verb, RED, key);
 }
 
 /// The name editor : the name with its insert cursor, the
 /// character strip around the focused item, and the finishing keys.
 pub(super) fn draw_name_editor(p: &mut Painter, n: &NameEditor, strip: usize, save: &str) {
-    use super::overlay::{strip_group_starts, strip_item, strip_len};
+    use super::overlay::{strip_item, strip_len};
     p.text_in(Face::Bold, 16, 9, 20, &n.title, BLUE);
     p.rect(Rect(0, 44, 800, 1), RULE);
-    p.text_in(Face::Regular, 16, 62, 22, "Name", INK);
+    p.text(24, 62, 20, "Name", INK);
     p.text_right(
         Face::Condensed,
-        784,
-        68,
+        776,
+        66,
         16,
         &format!("{} / {}", n.chars.len(), n.limit),
-        INK3,
+        INK2,
     );
-    p.round_rect(Rect(16, 100, 768, 70), 4, WELL);
-    // Keep the cursor inside the well.
+    p.round_rect(Rect(24, 104, 752, 66), 4, DEEP);
     let before: String = n.chars[..n.cursor].iter().collect();
-    let width = p.width_in(Face::Regular, &before, 30).round() as i32;
+    let width = p.width_in(Face::Regular, &before, 34).round() as i32;
     let shift = (width - 700).max(0);
-    p.clip(Some(Rect(20, 100, 760, 70)));
-    let text: String = n.chars.iter().collect();
-    p.text_in(Face::Regular, 36 - shift, 118, 30, &text, INK);
-    p.rect(Rect(36 - shift + width, 116, 3, 40), AMBER);
+    p.clip(Some(Rect(28, 106, 744, 62)));
+    p.text(
+        44 - shift,
+        114,
+        34,
+        &n.chars.iter().collect::<String>(),
+        INK,
+    );
+    p.rect(Rect(44 - shift + width, 113, 3, 42), AMBER);
     p.clip(None);
-    // The strip: the focused item enlarged in amber, neighbors fading.
-    let widths: Vec<i32> = (0..strip_len())
-        .map(|i| match strip_item(i) {
-            Ok(word) => p.width_in(Face::Condensed, word, 18).round() as i32 + 22,
-            Err(_) => 34,
-        })
-        .collect();
-    let starts = strip_group_starts();
-    let mut centers = vec![0; strip_len()];
-    centers[strip] = 400;
-    // The focused item is wider than its neighbors by its frame.
-    let pad = |i: usize| if i == strip { 11 } else { 0 };
-    for i in (0..strip).rev() {
-        centers[i] = centers[i + 1] - (widths[i] + widths[i + 1]) / 2 - pad(i + 1);
+    for (index, text) in super::overlay::STRIP_CONTROLS.iter().enumerate() {
+        let r = Rect(32, 206 + index as i32 * 27, 136, 24);
+        p.text(
+            r.0 + 8,
+            r.1,
+            16,
+            text,
+            if strip == index { AMBER } else { INK2 },
+        );
+        if strip == index {
+            super::rack::brackets(p, r, AMBER);
+        }
     }
-    for i in strip + 1..strip_len() {
-        centers[i] = centers[i - 1] + (widths[i] + widths[i - 1]) / 2 + pad(i - 1);
+    let first = super::overlay::STRIP_CONTROLS.len();
+    let count = strip_len() - first;
+    let current = strip.max(first);
+    for offset in -6_i32..=6 {
+        let index = first + ((current - first) as i32 + offset).rem_euclid(count as i32) as usize;
+        let angle = (-90. + 11.5 * offset as f32).to_radians();
+        let (x, y) = (470. + 156. * angle.cos(), 384. + 156. * angle.sin());
+        let text = match strip_item(index) {
+            Err(ch) => ch.to_string(),
+            _ => String::new(),
+        };
+        let selected = offset == 0 && strip >= first;
+        let size = if selected {
+            34
+        } else if offset.abs() <= 3 {
+            22
+        } else {
+            17
+        };
+        let w = p.width_in(Face::Regular, &text, size);
+        p.text_in(
+            if selected { Face::Bold } else { Face::Regular },
+            (x - w / 2.) as i32,
+            (y - size as f32 / 2.) as i32,
+            size,
+            &text,
+            if selected {
+                AMBER
+            } else if offset.abs() <= 3 {
+                INK
+            } else {
+                INK3
+            },
+        );
+        if selected {
+            super::rack::brackets(
+                p,
+                Rect(
+                    (x - w / 2. - 9.) as i32,
+                    (y - 22.) as i32,
+                    w as i32 + 18,
+                    48,
+                ),
+                AMBER,
+            );
+        }
     }
-    for (i, center) in centers.iter().enumerate() {
-        if !(-40..840).contains(center) {
-            continue;
-        }
-        if starts.contains(&i) && i > 0 {
-            let x = center - widths[i] / 2 - pad(i);
-            p.rect(Rect(x, 222, 1, 44), OUTLINE);
-        }
-        let distance = (i as i32 - strip as i32).unsigned_abs();
-        if i == strip {
-            let w = widths[i].max(56);
-            p.round_rect(Rect(center - w / 2, 206, w, 76), 4, AMBER);
-            p.round_rect(Rect(center - w / 2 + 2, 208, w - 4, 72), 3, AMBER_WASH);
-        }
-        let color = if i == strip {
-            AMBER
-        } else if distance <= 3 {
-            INK
-        } else if distance <= 6 {
+    let keys = name_editor_keys(save);
+    let mut x = name_editor_keys_start(p, &keys);
+    for (key, label) in keys {
+        let w = super::rack::legend(p, x, 390, key);
+        x = p.text_in(Face::Condensed, x + w + 6, 390, 16, label, INK2) + 18;
+    }
+}
+/// An on-screen action: outlined, label centred, orange when focused.
+/// Focus brackets are drawn by the page's focus owner.
+pub(super) fn action_button(p: &mut Painter, r: Rect, label: &str, focused: bool) {
+    action_button_state(p, r, label, focused, true);
+}
+/// As `action_button`; a disabled action keeps its outline with quiet text.
+pub(super) fn action_button_state(
+    p: &mut Painter,
+    r: Rect,
+    label: &str,
+    focused: bool,
+    enabled: bool,
+) {
+    p.round_rect(r, 3, CAP_EDGE);
+    p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 2, CAP);
+    let width = p.width_in(Face::Condensed, label, 16);
+    p.text_in(
+        Face::Condensed,
+        r.0 + ((r.2 as f32 - width) / 2.).round() as i32,
+        r.1 + (r.3 - 20) / 2,
+        16,
+        label,
+        if focused {
+            VALUE_FOCUS
+        } else if enabled {
             INK2
         } else {
             INK3
-        };
-        let (label, face, size, y) = match strip_item(i) {
-            Ok(word) if i == strip => (word.to_string(), Face::Bold, 20, 233),
-            Ok(word) => (word.to_string(), Face::Condensed, 18, 234),
-            Err(ch) if i == strip => (ch.to_string(), Face::Bold, 32, 226),
-            Err(ch) => (ch.to_string(), Face::Regular, 22, 232),
-        };
-        let w = p.width_in(face, &label, size).round() as i32;
-        p.text_in(face, center - w / 2, y, size, &label, color);
+        },
+    );
+}
+
+/// A dialog or sheet action: outlined, label at the left, the panel key
+/// that performs it as a keycap at the right. Focus makes the label orange;
+/// the caller draws the brackets.
+pub(super) fn key_button(
+    p: &mut Painter,
+    r: Rect,
+    label: &str,
+    key: &str,
+    focused: bool,
+    destructive: bool,
+) {
+    p.round_rect(r, 3, CAP_EDGE);
+    p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 2, CAP);
+    p.text_in(
+        Face::Condensed,
+        r.0 + 12,
+        r.1 + (r.3 - 20) / 2,
+        16,
+        label,
+        if focused {
+            VALUE_FOCUS
+        } else if destructive {
+            RED
+        } else {
+            INK
+        },
+    );
+    if !key.is_empty() {
+        let w = p.width_in(Face::Bold, key, 13).ceil() as i32 + 12;
+        super::rack::legend(p, r.0 + r.2 - 8 - w, r.1 + (r.3 - 20) / 2, key);
     }
-    let mut x = 24;
-    for (key, label, color) in [
-        ("Save", save, BLUE),
-        ("Esc", "Cancel", INK2),
-        ("Shift Esc", "Delete", INK2),
-    ] {
-        let width = p.width_in(Face::Condensed, key, 14).round() as i32 + 12;
-        keycap(p, x + width, 340, key, color, BACKGROUND);
-        x = p.text_in(Face::Condensed, x + width + 8, 338, 16, label, INK2) + 24;
+}
+
+/// Physical-key hints, right-aligned to `right`: each key in a keycap, its
+/// action after it. The one hint style for every page.
+pub(super) fn key_hints(p: &mut Painter, right: i32, y: i32, keys: &[(&str, &str)]) {
+    let width: i32 = keys
+        .iter()
+        .map(|(key, label)| {
+            p.width_in(Face::Bold, key, 13).ceil() as i32
+                + 18
+                + p.width_in(Face::Condensed, label, 16).ceil() as i32
+                + 18
+        })
+        .sum::<i32>()
+        - 18;
+    let mut x = right - width;
+    for (key, label) in keys {
+        let w = super::rack::legend(p, x, y, key);
+        // Same baseline as the keycap's letters.
+        x = p.text_in(Face::Condensed, x + w + 6, y - 2, 16, label, INK2) + 18;
     }
+}
+pub(super) fn name_editor_keys(save: &str) -> [(&str, &str); 3] {
+    // Shift+Escape returns to Main from anywhere (device_ui's global exit);
+    // the strip's Delete and USB Backspace delete.
+    [("Save", save), ("Esc", "Cancel"), ("Shift Esc", "Main")]
+}
+/// The key row starts at x=370, or further left so that a long Save label
+/// ("Save performance") keeps the whole row inside x=784.
+fn name_editor_keys_start(p: &Painter, keys: &[(&str, &str)]) -> i32 {
+    let width: f32 = keys
+        .iter()
+        .map(|(key, label)| {
+            p.width_in(Face::Bold, key, 13).ceil()
+                + 12.
+                + 6.
+                + p.width_in(Face::Condensed, label, 16)
+        })
+        .sum::<f32>()
+        + 18. * (keys.len() as f32 - 1.);
+    370.min(784 - width.ceil() as i32)
 }
 
 /// A menu root's header : the root's name, then its pages.
@@ -502,45 +635,104 @@ pub(super) fn draw_page_strip(
     current: usize,
     strip_focus: bool,
 ) -> Vec<Rect> {
-    let mut x = p.text_in(Face::Bold, 16, 10, 20, root, BLUE) + 22;
+    let x = header_root(p, root, false);
     let widths: Vec<i32> = pages
         .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            let face = if i == current {
-                Face::Bold
-            } else {
-                Face::Condensed
-            };
-            p.width_in(face, name, 17).round() as i32
-        })
+        .map(|name| p.width_in(Face::Condensed, name, TAB_SIZE).ceil() as i32)
         .collect();
-    // Spread the names over the rest of the header.
-    let gap = ((784 - x - widths.iter().sum::<i32>()) / pages.len() as i32).clamp(12, 40);
+    let gap = tab_gap(x, &widths);
+    let mut x = x;
     let mut boxes = vec![];
     for (i, name) in pages.iter().enumerate() {
-        let r = Rect(x - gap / 2, 0, widths[i] + gap, 44);
-        if i == current {
-            if strip_focus {
-                p.round_rect(Rect(x - 8, 6, widths[i] + 16, 32), 3, BLUE_WASH);
-            }
-            p.text_in(
-                Face::Bold,
-                x,
-                12,
-                17,
-                name,
-                if strip_focus { BLUE } else { INK },
-            );
-            p.rect(Rect(x, 40, widths[i], 3), BLUE);
+        boxes.push(Rect(x - gap / 2, 0, widths[i] + gap, 44));
+        let state = if i == current {
+            TabState::Current
         } else {
-            p.text_in(Face::Condensed, x, 12, 17, name, INK);
-        }
-        boxes.push(r);
+            TabState::Other
+        };
+        header_tab(
+            p,
+            x,
+            TAB_SIZE,
+            name,
+            widths[i],
+            state,
+            strip_focus && i == current,
+        );
         x += widths[i] + gap;
     }
     p.rect(Rect(0, 44, 800, 1), RULE);
     boxes
+}
+
+/// Header type size of root tabs; crowded roots may step down to fit.
+pub(super) const TAB_SIZE: u16 = 16;
+/// Leftmost tab position after the root title.
+pub(super) const TAB_START: i32 = 22;
+
+/// The gap between tabs starting at `x`: generous when they fit, never
+/// below 12 pixels.
+pub(super) fn tab_gap(x: i32, widths: &[i32]) -> i32 {
+    let free = 784 - x - widths.iter().sum::<i32>();
+    (free / widths.len().max(1) as i32).clamp(12, 24)
+}
+
+/// The root title at the left of every header (Patch, Perf, Sample,
+/// Modules). Focus uses the same orange brackets as every control.
+/// Returns where the first tab starts.
+pub(super) fn header_root(p: &mut Painter, name: &str, focused: bool) -> i32 {
+    let end = p.text_in(
+        Face::Bold,
+        16,
+        10,
+        20,
+        name,
+        if focused { VALUE_FOCUS } else { BLUE },
+    );
+    if focused {
+        super::rack::brackets(p, Rect(9, 6, end - 2, 32), VALUE_FOCUS);
+    }
+    end + TAB_START
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabState {
+    /// The page on screen: ink, blue underline.
+    Current,
+    Other,
+    /// Another page whose module is switched off: quieter text.
+    Off,
+}
+
+/// One header tab. The current page is underlined; encoder focus on the
+/// header is orange text in orange brackets, as everywhere else.
+/// `width` spans the text and any page dots after it.
+pub(super) fn header_tab(
+    p: &mut Painter,
+    x: i32,
+    size: u16,
+    name: &str,
+    width: i32,
+    state: TabState,
+    focused: bool,
+) {
+    let color = if focused {
+        VALUE_FOCUS
+    } else if state == TabState::Other {
+        INK2
+    } else if state == TabState::Off {
+        INK3
+    } else {
+        INK
+    };
+    p.text_in(Face::Condensed, x, 12, size, name, color);
+    match state {
+        TabState::Current => p.rect(Rect(x, 39, width, 3), BLUE),
+        TabState::Other | TabState::Off => {}
+    }
+    if focused {
+        super::rack::brackets(p, Rect(x - 6, 6, width + 12, 31), VALUE_FOCUS);
+    }
 }
 
 /// How a field row is focused .
@@ -551,40 +743,6 @@ pub(super) enum FieldState {
     Focused,
     /// Grabbed: an amber row, the value between angle marks.
     Grabbed,
-}
-
-/// One single-line field: label left, value right .
-pub(super) struct Field<'a> {
-    pub label: String,
-    pub value: String,
-    pub state: FieldState,
-    /// Inactive but focusable (3.5.7).
-    pub dim: bool,
-    /// On toggles read in blue.
-    pub on: bool,
-    /// Panel keycaps after the label (FX-1, FX-2).
-    pub keycaps: &'a [&'a str],
-    /// A grabbed number: (value, restore value) as fractions of the range.
-    pub range: Option<(f32, f32)>,
-    /// Zero position within a signed numeric range; None for ordinary levels.
-    pub zero: Option<f32>,
-    /// A grabbed choice: (option count, the option shown).
-    pub dots: Option<(usize, usize)>,
-}
-impl Field<'_> {
-    pub(super) fn plain(label: &str, value: String) -> Field<'static> {
-        Field {
-            label: label.into(),
-            value,
-            state: FieldState::Normal,
-            dim: false,
-            on: false,
-            keycaps: &[],
-            range: None,
-            zero: None,
-            dots: None,
-        }
-    }
 }
 
 /// Signed offset: empty at zero, extending left/right from a fixed center.
@@ -618,86 +776,7 @@ pub(super) fn draw_signed_fraction(
     p.rect(Rect(rail.0 + rail.2 + 5, y - 2, 1, 5), INK2);
 }
 
-/// Draw a field row in `r` (its height is the row's, usually 40).
-pub(super) fn draw_field(p: &mut Painter, r: Rect, f: &Field) {
-    let (row_bg, bar) = match f.state {
-        FieldState::Normal => (None, None),
-        FieldState::Focused => (Some(BLUE_WASH), Some(BLUE)),
-        FieldState::Grabbed => (Some(AMBER_WASH), Some(AMBER)),
-    };
-    if let Some(bg) = row_bg {
-        p.round_rect(r, 3, bg);
-    }
-    if let Some(bar) = bar {
-        p.rect(Rect(r.0, r.1, 3, r.3), bar);
-    }
-    let text_y = r.1 + (r.3 - 24) / 2;
-    let label_color = if f.dim { INK3 } else { INK };
-    let mut x = p.fit_in(
-        Face::Condensed,
-        r.0 + 14,
-        text_y,
-        20,
-        r.2 / 2 + 40,
-        &f.label,
-        if f.state == FieldState::Normal {
-            label_color
-        } else {
-            INK
-        },
-    );
-    for key in f.keycaps {
-        let width = p.width_in(Face::Condensed, key, 14).round() as i32 + 12;
-        let bg = row_bg.unwrap_or(BACKGROUND);
-        keycap(p, x + 10 + width, r.1 + (r.3 - 20) / 2, key, BLUE, bg);
-        x += width + 6;
-    }
-    let right = r.0 + r.2 - 14;
-    if f.state == FieldState::Grabbed {
-        let close = p.text_right(Face::Bold, right, text_y, 20, "\u{203a}", AMBER);
-        let start = p.text_right(Face::Bold, close - 10, text_y, 20, &f.value, AMBER);
-        p.text_right(Face::Bold, start - 10, text_y, 20, "\u{2039}", AMBER);
-        if let Some((count, at)) = f.dots {
-            // Under the value, centred: how many options and which is shown.
-            let width = count as i32 * 8;
-            let middle = (start + close) / 2;
-            for i in 0..count {
-                let cx = (middle - width / 2 + 4 + i as i32 * 8) as f32;
-                let color = if i == at { AMBER } else { OUTLINE };
-                p.disc(cx, (r.1 + r.3 - 5) as f32, 2.5, color);
-            }
-        }
-        if let Some((value, restore)) = f.range {
-            let (x0, w) = (r.0 + 14, r.2 - 28);
-            let y = r.1 + r.3 - 4;
-            if let Some(zero) = f.zero {
-                draw_signed_fraction(p, Rect(x0, y, w, 2), value, zero, AMBER);
-            } else {
-                p.rect(Rect(x0, y, w, 2), OUTLINE);
-                p.rect(
-                    Rect(x0, y, (w as f32 * value.clamp(0., 1.)).round() as i32, 2),
-                    AMBER,
-                );
-            }
-            let tick = x0 + (w as f32 * restore.clamp(0., 1.)).round() as i32;
-            p.rect(Rect(tick - 1, y - 4, 2, 8), INK2);
-        }
-    } else {
-        let color = if f.dim {
-            INK3
-        } else if f.on {
-            BLUE
-        } else {
-            INK
-        };
-        p.text_right(Face::Regular, right, text_y, 20, &f.value, color);
-    }
-}
-
 /// A group's title above its fields.
-pub(super) fn group_title(p: &mut Painter, x: i32, y: i32, title: &str) {
-    p.text_in(Face::Bold, x + 14, y, 18, title, INK);
-}
 
 /// The live strip's content : the focused part's
 /// waveform downsampled by column extremes, its loop, spray, playhead and

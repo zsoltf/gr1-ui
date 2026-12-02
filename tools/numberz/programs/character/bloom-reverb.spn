@@ -1,0 +1,120 @@
+; NumberZ original: onset-triggered swelling wet attack around a diffuse stereo tank.
+; P0 Rise, P1 Decay, P2 wet. Onset resets only wet gain; tank history continues.
+skp run,2
+sof 0.0,-0.5
+wrax REG17,0.0
+mem apL1 137
+mem apL2 373
+mem apR1 211
+mem apR2 479
+mem tankL 3203
+mem tankR 4523
+ldax POT1
+sof 1.00390625,0.0
+sof 0.6875,0.25
+wrax REG6,0.0
+sof 0.0,0.375
+wrax REG7,0.0
+ldax POT2
+sof 1.00390625,0.0
+wrax REG8,0.0
+ldax POT0
+sof 1.00390625,0.0
+sof -1.0,0.9990234375
+wrax REG15,1.0
+mulx REG15
+wrax REG15,1.0
+mulx REG15
+sof 0.125,0.0009765625
+sof 0.0625,0.0
+wrax REG15,0.0
+ldax ADCL
+maxx ADCR,1.0
+rdfx REG16,0.0078125
+wrax REG16,1.0
+sof 1.0,-0.015625
+skp neg,not_loud
+ldax REG17
+skp gez,not_loud
+clr
+wrax REG18,0.0
+sof 0.0,0.5
+wrax REG17,0.0
+not_loud:
+ldax REG16
+sof 1.0,-0.0078125
+skp gez,attack_ready
+sof 0.0,-0.5
+wrax REG17,0.0
+attack_ready:
+ldax REG18
+sof -1.0,0.9990234375
+mulx REG15
+rdax REG18,1.0
+wrax REG18,0.0
+ldax ADCL
+sof 0.125, 0.0
+rda apL1#, 0.5
+wrap apL1, -0.5
+rda apL2#, 0.5
+wrap apL2, -0.5
+wrax REG0, 0.0
+ldax ADCR
+sof 0.125, 0.0
+rda apR1#, 0.5
+wrap apR1, -0.5
+rda apR2#, 0.5
+wrap apR2, -0.5
+wrax REG1, 0.0
+clr
+rda tankL#, 1.0
+rdfx REG10, 0.00390625
+wrhx REG10, -1.0
+rdax REG4, -1.0
+mulx REG7
+rdax REG4, 1.0
+wrax REG4, 1.0
+wrax REG2, 0.0
+clr
+rda tankR#, 1.0
+rdfx REG11, 0.00390625
+wrhx REG11, -1.0
+rdax REG5, -1.0
+mulx REG7
+rdax REG5, 1.0
+wrax REG5, 1.0
+wrax REG3, 0.0
+ldax REG3
+mulx REG6
+rdax REG0, 1.0
+wra tankL, 0.0
+ldax REG2
+mulx REG6
+rdax REG1, 1.0
+wra tankR, 0.0
+rdax REG2, 0.75
+rdax REG3, 0.25
+wrax REG0, 0.0
+rdax REG3, 0.75
+rdax REG2, -0.25
+wrax REG1, 0.0
+ldax ADCL
+mulx REG8
+sof -1.0, 0.0
+rdax ADCL, 1.0
+wrax REG9, 0.0
+ldax REG0
+mulx REG18
+mulx REG8
+rdax REG9, 1.0
+wrax DACL, 0.0
+ldax ADCR
+mulx REG8
+sof -1.0, 0.0
+rdax ADCR, 1.0
+wrax REG9, 0.0
+ldax REG1
+mulx REG18
+mulx REG8
+rdax REG9, 1.0
+wrax DACR, 0.0

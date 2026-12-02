@@ -2,6 +2,57 @@
 //! readout of the last moved control.
 use super::*;
 
+struct DspState {
+    average: f32,
+    percent: u16,
+    sampled_at: f64,
+    published_at: f64,
+}
+#[derive(Default)]
+pub(super) struct DspDisplay(Option<DspState>);
+impl DspDisplay {
+    // Only the label is averaged/latched. Raw telemetry still chooses warning
+    // colour and percentage immediately on every frame above the thresholds.
+    pub(super) fn dsp_readout(&mut self, raw: f32, now: f64) -> (u16, Color) {
+        let raw = if raw.is_finite() { raw.max(0.) } else { 0. };
+        let percent = |v: f32| (v * 100.).round().clamp(0., 999.) as u16;
+        let state = self.0.get_or_insert(DspState {
+            average: raw,
+            percent: percent(raw),
+            sampled_at: now,
+            published_at: now,
+        });
+        let elapsed = (now - state.sampled_at).max(0.) as f32;
+        state.average += (raw - state.average) * elapsed / (0.3 + elapsed);
+        state.sampled_at = now;
+        if now - state.published_at >= 1. {
+            if (state.average * 100. - f32::from(state.percent)).abs() >= 0.75 {
+                state.percent = percent(state.average);
+            }
+            state.published_at = now;
+        }
+        if raw > 0.9 {
+            (percent(raw), RED)
+        } else if raw > 0.8 {
+            (percent(raw), AMBER)
+        } else {
+            (state.percent, INK3)
+        }
+    }
+}
+
+pub(super) fn dsp_label(p: &mut Painter, x: i32, y: i32, percent: u16, color: Color) {
+    p.text_in(Face::Condensed, x, y, 13, "DSP", color);
+    p.text_right(
+        Face::Condensed,
+        x + 64,
+        y,
+        13,
+        &format!("{percent:3}%"),
+        color,
+    );
+}
+
 /// How long the readout and the touched-control mark stay after the last change.
 pub(super) const TOUCH_HOLD: Duration = Duration::from_millis(1500);
 /// The panel's legends for the eight sound controls.
@@ -44,6 +95,7 @@ pub(super) struct Touch {
     destinations: [Option<usize>; 4],
     amounts: [f32; 4],
     pub last: Option<(LiveTarget, Instant)>,
+    pub fader_at: Option<Instant>,
 }
 
 fn differs(a: f32, b: f32) -> bool {
@@ -54,13 +106,21 @@ fn differs(a: f32, b: f32) -> bool {
 }
 
 impl App {
+    /// One transient display filter shared by Main and every menu root.
+    pub(super) fn compact_dsp(&mut self, p: &mut Painter, x: i32, y: i32) {
+        let raw = self.device.as_ref().map(|d| d.dsp).unwrap_or(0.43);
+        let (percent, color) = self.dsp_display.dsp_readout(raw, self.macro_seconds());
+        dsp_label(p, x, y, percent, color);
+    }
+
     pub(super) fn toast_visible(&self) -> bool {
         !self.toast.is_empty() && Instant::now() < self.toast_until
     }
 
     /// Map the engine's control-name text (event 21) to the control it names.
     /// Texts the table does not name exactly, such as clock ratios, tuning,
-    /// "---" for a disabled voice or part, or LFO recording, map to nothing.
+    /// a disabled voice's or part's volume "---", or LFO recording, map to
+    /// nothing.
     pub(super) fn engine_control(&self, text: &str) -> Option<LiveTarget> {
         let setting = |id: &str| Some(LiveTarget::Setting(self.setting_index(id)));
         let number = |rest: &str| {
@@ -115,6 +175,11 @@ impl App {
         // "Voice %d volume %1.2f" and "Part [%d] volume [%3.1f] dB", 1-based.
         if let Some(rest) = text.strip_prefix("Voice ") {
             let n = number(rest).filter(|n| (1..=4).contains(n))?;
+            // "Voice %d pitch ---": the engine names no note, but the slider
+            // has its pitch; the readout shows that instead of "---".
+            if rest.contains(" pitch ") {
+                return setting(&format!("voice{n}_pitch"));
+            }
             return rest
                 .contains(" volume ")
                 .then(|| setting(&format!("voice{n}_volume")))
@@ -205,7 +270,7 @@ impl App {
             .map(|(target, _)| target)
     }
 
-    fn readout_text(&self, target: LiveTarget) -> (String, String) {
+    pub(super) fn readout_text(&self, target: LiveTarget) -> (String, String) {
         let value = self.target_value(target);
         match target {
             LiveTarget::Param(i, alt) => (
@@ -228,6 +293,7 @@ impl App {
                     "lfo2_rate" => "LFO 2 frequency".into(),
                     "lfo1_wave" => "LFO 1 shape".into(),
                     "lfo2_wave" => "LFO 2 shape".into(),
+                    id if id.starts_with("post_numberz_") => self.fv1_readout_name(id),
                     _ => self.catalog[i].name.clone(),
                 },
                 Self::val_text(&self.catalog[i], value),
@@ -240,7 +306,22 @@ impl App {
         }
     }
 
-    fn readout_shape(&self, target: LiveTarget) -> Option<usize> {
+    /// The FV-1 instance being edited and its program's own control name.
+    pub(super) fn fv1_readout_name(&self, id: &str) -> String {
+        let node = self.audio_ui.instance.filter(|n| *n >= 9).unwrap_or(6);
+        let program = crate::numberz::program(self.get(crate::numberz::PROGRAM) as usize);
+        let control = match crate::numberz::CONTROLS.iter().position(|c| *c == id) {
+            Some(3) => "Mix",
+            Some(k) => program.labels[k].split(" (").next().unwrap_or_default(),
+            None if id == crate::numberz::PROGRAM => "program",
+            None => "",
+        };
+        format!("{} {control}", crate::audio_graph::fv1_name(node))
+            .trim_end()
+            .to_string()
+    }
+
+    pub(super) fn readout_shape(&self, target: LiveTarget) -> Option<usize> {
         match target {
             LiveTarget::Setting(i)
                 if matches!(self.catalog[i].id.as_str(), "lfo1_wave" | "lfo2_wave") =>
@@ -252,10 +333,14 @@ impl App {
     }
 
     /// The selected shape's icon, not a synthesized replacement for its live trace.
-    fn shape_readout(&self, p: &mut Painter, target: LiveTarget, r: Rect, size: u16) {
+    pub(super) fn shape_readout(&self, p: &mut Painter, target: LiveTarget, r: Rect, size: u16) {
         let shape = self.readout_shape(target).unwrap();
         let (_, value) = self.readout_text(target);
-        let glyph_width = (r.2 / 3).clamp(40, 120);
+        let glyph_width = if r.2 <= 200 {
+            48
+        } else {
+            (r.2 / 3).clamp(40, 120)
+        };
         p.fit_in(
             Face::Bold,
             r.0,
@@ -263,19 +348,22 @@ impl App {
             size,
             r.2 - glyph_width - 16,
             &value,
-            AMBER,
+            VALUE_FOCUS,
         );
         Self::wave_glyph(
             p,
             shape,
             Rect(r.0 + r.2 - glyph_width, r.1 + 2, glyph_width, 24),
             2,
-            AMBER,
+            VALUE_FOCUS,
         );
     }
 
     /// MIDI's -1 means None, rather than a signed amount around zero.
     pub(super) fn target_zero(&self, target: LiveTarget) -> Option<f32> {
+        if matches!(target,LiveTarget::Setting(i) if self.catalog[i].id=="tilt") {
+            return Some(0.5);
+        }
         if matches!(target, LiveTarget::Setting(i) if matches!(self.catalog[i].kind, Kind::Number { unit: "MIDI", .. }))
         {
             return None;
@@ -285,7 +373,7 @@ impl App {
     }
 
     /// The knob position as a fraction of its travel.
-    fn readout_fraction(&self, target: LiveTarget) -> f32 {
+    pub(super) fn readout_fraction(&self, target: LiveTarget) -> f32 {
         let value = self.target_value(target);
         let (min, max) = match target {
             LiveTarget::Param(i, alt) => {
@@ -319,6 +407,9 @@ impl App {
     /// chips at the right. `grabbed` lets the strip freeze when that fallback
     /// is chosen.
     pub(super) fn menu_status_bar(&mut self, p: &mut Painter, grabbed: bool) {
+        #[cfg(test)]
+        let _scope = crate::draw::tests::measure(p, 19);
+
         // In menus the readout answers knobs only; a grabbed field already
         // shows its value in its row.
         let grab = self.live.map(|l| l.target);
@@ -363,6 +454,7 @@ impl App {
         super::components::draw_strip(p, STRIP, &view);
         self.strip_drawn = Some((started.elapsed(), policy.mode()));
         if policy.rate != StripRate::Every {
+            p.flush_region(STRIP);
             self.strip_cache = Some((key, p.save(STRIP), Instant::now()));
         }
     }
@@ -380,9 +472,14 @@ impl App {
         // Identity: preset, patch name, unsaved dot; sample name and length.
         // With several parts the focused row already names the preset and
         // carries the unsaved dot, so only the sample remains here.
-        let several = self.main_rows().len() > 1;
+        // Menus have no focused row, so they always name the patch.
+        let several = !menu && self.main_rows().len() > 1;
         let patch = self.patch();
-        let (mut name, sample, dirty) = (patch.name.clone(), patch.sample.clone(), patch.dirty);
+        let (mut name, sample, dirty) = (
+            patch.name.clone(),
+            patch.sample.clone(),
+            patch.dirty || self.performance_edited(),
+        );
         if let Some(side) = self.comparison_side() {
             name = format!("{side}: {name}");
         }
@@ -390,8 +487,8 @@ impl App {
             let end = p.text_in(
                 Face::Bold,
                 16,
-                428,
-                22,
+                424,
+                20,
                 &format!("{:02}", self.parts[self.part] + 1),
                 BLUE,
             );
@@ -399,8 +496,8 @@ impl App {
             let name_end = p.fit_in(
                 Face::Regular,
                 name_x,
-                428,
-                22,
+                424,
+                20,
                 // The name may use the gap before the readout at 296, or
                 // before the live strip in menus.
                 if menu { 224 } else { 272 } - name_x,
@@ -408,10 +505,11 @@ impl App {
                 INK,
             );
             if dirty {
-                p.disc((name_end + 10) as f32, 443., 4., AMBER);
+                p.disc((name_end + 10) as f32, 439., 4., AMBER);
             }
         }
-        let sample_y = if several { 442 } else { 456 };
+        // The second line keeps its descenders on screen.
+        let sample_y = if several { 430 } else { 456 };
         let length = self.get("sample_size");
         let length_x = if length > 0. {
             p.text_right(
@@ -440,49 +538,128 @@ impl App {
                 a: Action::Name,
             });
         }
+        if !menu
+            && !self.toast_visible()
+            && self.get("dsp") == 0.
+            && self.pickup_readout().is_none()
+            && !self.shift
+            && self.copy_arm.is_none()
+            && self.recording.is_none()
+        {
+            if let Some(target) = touched {
+                let (name, value) = self.readout_text(target);
+                let fraction = self.readout_fraction(target);
+                let macro_target = (0..crate::macros::Target::COUNT)
+                    .map(crate::macros::Target)
+                    .find(|t| match target {
+                        LiveTarget::Param(i, false) => t.0 == i,
+                        LiveTarget::Setting(i) => t.id() == self.catalog[i].id,
+                        _ => false,
+                    });
+                let mut arcs = vec![];
+                let mut effective = None;
+                if let Some(t) = macro_target {
+                    let (lo, hi, _) = t.range();
+                    for m in 0..4 {
+                        for route in self.patch().macros.0[m].routes {
+                            if route.target == Some(t) && route.amount != 0. {
+                                arcs.push((route.amount / (hi - lo), MACRO_COLORS[m], false));
+                            }
+                        }
+                    }
+                    if !arcs.is_empty() {
+                        let base = self.macro_base(t);
+                        let live = (base
+                            + self
+                                .patch()
+                                .macros
+                                .offsets(self.macro_seconds(), self.parts[self.part])[t.0])
+                            .clamp(lo, hi);
+                        effective = Some(self.range_fraction(target, live));
+                    }
+                }
+
+                super::rack::knob(
+                    p,
+                    super::rack::Knob {
+                        caption_width: 0.,
+                        unit: "",
+                        x: 282.,
+                        y: 452.,
+                        r: 17.,
+                        base: fraction,
+                        live: effective,
+                        zero: self.target_zero(target),
+                        label: "",
+                        value: "",
+                        value_color: VALUE_FOCUS,
+                        arcs,
+                        focus: None,
+                        legend: "",
+                    },
+                );
+                p.text_in(Face::Bold, 318, 427, 20, &name, INK);
+                if self.readout_shape(target).is_some() {
+                    self.shape_readout(p, target, Rect(512, 442, 272, 32), 28);
+                } else {
+                    p.text_right(Face::Bold, 680, 434, 28, &value, VALUE_FOCUS);
+                }
+                let label = match target {
+                    LiveTarget::Param(i, _) => PANEL_NAMES[i],
+                    LiveTarget::Setting(i) => self.catalog[i].label.as_str(),
+                    _ => "",
+                };
+                if self.readout_shape(target).is_none() {
+                    super::rack::legend(p, 704, 442, label);
+                }
+                if let Some(t) = (0..crate::macros::Target::COUNT)
+                    .map(crate::macros::Target)
+                    .find(|t| match target {
+                        LiveTarget::Param(i, false) => t.0 == i,
+                        LiveTarget::Setting(i) => t.id() == self.catalog[i].id,
+                        _ => false,
+                    })
+                {
+                    let names = (0..4)
+                        .filter(|m| {
+                            self.patch().macros.0[*m]
+                                .routes
+                                .iter()
+                                .any(|r| r.target == Some(t) && r.amount != 0.)
+                        })
+                        .map(|m| format!("macro {}", m + 1))
+                        .collect::<Vec<_>>();
+                    if !names.is_empty() {
+                        p.fit_in(
+                            Face::Condensed,
+                            318,
+                            454,
+                            13,
+                            350,
+                            &names.join(" + "),
+                            MACRO_COLORS[0],
+                        );
+                    }
+                }
+            } else {
+                self.draw_rack_glance(p);
+            }
+            return false;
+        }
         // Chips, right to left. Activity marks wait for phui_get_activity.
         let mut right = 784;
         if self.get("dsp") != 0. {
-            let load = self.device.as_ref().map(|d| d.dsp).unwrap_or(0.43);
-            let load = if load.is_finite() { load.max(0.) } else { 0. };
-            let color = if load > 0.9 {
-                RED
-            } else if load > 0.8 {
-                AMBER
-            } else {
-                BLUE
-            };
-            p.text_in(
-                Face::Bold,
-                684,
-                430,
-                18,
-                &format!("DSP {:.0}%", load * 100.),
-                color,
-            );
-            p.rect(Rect(684, 457, 100, 8), OUTLINE);
-            p.rect(
-                Rect(684, 457, (100. * load.min(1.)).round() as i32, 8),
-                color,
-            );
-            let now = Instant::now();
-            if self.dsp_peak.is_none_or(|(peak, at)| {
-                load >= peak || now.duration_since(at) >= Duration::from_secs(2)
-            }) {
-                self.dsp_peak = Some((load, now));
-            }
-            let peak_x = 684 + (self.dsp_peak.unwrap().0.min(1.) * 98.).round() as i32;
-            p.rect(Rect(peak_x, 455, 2, 12), INK);
+            self.compact_dsp(p, 684, 463);
             right = 672;
         } else {
-            self.dsp_peak = None;
+            self.dsp_display = Default::default();
         }
         let mut chip = |p: &mut Painter, label: &str, color: Color| {
-            let width = p.width_in(Face::Bold, label, 14).round() as i32 + 16;
+            let width = p.width_in(Face::Bold, label, 13).round() as i32 + 16;
             let r = Rect(right - width, 440, width, 22);
             p.round_rect(r, 4, color);
             p.round_rect(Rect(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4), 3, BACKGROUND);
-            p.text_in(Face::Bold, r.0 + 8, r.1 + 2, 14, label, color);
+            p.text_in(Face::Bold, r.0 + 8, r.1 + 2, 13, label, color);
             right = r.0 - 8;
         };
         if self.device.is_none() {
@@ -502,9 +679,17 @@ impl App {
         }
         if let Some((name, value, pickup)) = self.pickup_readout() {
             let width = (right - 300).max(0);
-            p.fit_in(Face::Condensed, 296, 430, 18, width, &name, AMBER);
+            p.fit_in(Face::Condensed, 296, 430, 18, width, &name, VALUE_FOCUS);
             super::pickup::draw_direction(p, pickup, Rect(296, 448, 30, 28));
-            p.fit_in(Face::Bold, 334, 451, 22, (width - 38).max(0), &value, AMBER);
+            p.fit_in(
+                Face::Bold,
+                334,
+                451,
+                20,
+                (width - 38).max(0),
+                &value,
+                VALUE_FOCUS,
+            );
             return menu; // the pickup readout occupies the menu's live-strip area
         }
         // Readout of the touched control.
@@ -515,7 +700,7 @@ impl App {
             if self.readout_shape(target).is_some() {
                 self.shape_readout(p, target, Rect(296, 446, width, 28), 28);
             } else {
-                let end = p.fit_in(Face::Bold, 296, 446, 28, width, &value, AMBER);
+                let end = p.fit_in(Face::Bold, 296, 446, 28, width, &value, VALUE_FOCUS);
                 let bar = 430.max(end + 14);
                 if 296 + width - bar >= 40 {
                     let rail = Rect(bar, 462, 296 + width - bar, 4);
@@ -530,7 +715,7 @@ impl App {
                     } else {
                         p.rect(rail, OUTLINE);
                         let filled = (rail.2 as f32 * self.readout_fraction(target)).round() as i32;
-                        p.rect(Rect(bar, 462, filled, 4), AMBER);
+                        p.rect(Rect(bar, 462, filled, 4), VALUE_FOCUS);
                     }
                 }
             }
@@ -555,7 +740,7 @@ impl App {
                 if shape {
                     self.shape_readout(p, target, Rect(left, 448, width, 26), 22);
                 } else {
-                    p.fit_in(Face::Bold, left, 448, 22, width, &value, AMBER);
+                    p.fit_in(Face::Bold, left, 448, 20, width, &value, VALUE_FOCUS);
                 }
             } else if self.toast_visible() {
                 for (i, line) in super::components::wrap(p, &self.toast, width)

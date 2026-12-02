@@ -3,6 +3,544 @@ use super::{abi, bindings, load_capture_with, native, storage::*, CaptureTarget}
 use std::{fs, path::PathBuf};
 
 #[test]
+fn narrow_parts_follow_stock_mutation_order_without_reenabling_unchanged_parts() {
+    use super::{apply_part_changes, part_changes, PartEdit};
+    let mut perf = Performance::default();
+    let before = perf.multis[0];
+    let mut desired = before;
+    desired.partenables = [1, 1, 0, 1];
+    desired.stencilnr_in_focus = 1;
+    perf.multis[0] = desired;
+    perf.validate().unwrap();
+    let mut actual = before;
+    let mut calls = vec![];
+    apply_part_changes(&part_changes(&before, &desired).unwrap(), |edit| {
+        calls.push(edit);
+        match edit {
+            PartEdit::Enable(p) => {
+                assert_eq!(
+                    actual.partenables[p], 0,
+                    "native enable must see old IPC flags"
+                );
+                actual.partenables[p] = 1;
+                actual.stencilnr_in_focus = p as i32;
+            }
+            PartEdit::Disable(_) => panic!("no removal requested"),
+            PartEdit::Focus(p) => actual.stencilnr_in_focus = p as i32,
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        calls,
+        [PartEdit::Enable(1), PartEdit::Enable(3), PartEdit::Focus(1)]
+    );
+    assert_eq!(actual, desired);
+    let before = actual;
+    desired.partenables = [0, 0, 1, 0];
+    desired.stencilnr_in_focus = 2;
+    let mut calls = vec![];
+    apply_part_changes(&part_changes(&before, &desired).unwrap(), |edit| {
+        calls.push(edit);
+        match edit {
+            PartEdit::Enable(p) => {
+                assert_eq!(actual.partenables[p], 0);
+                actual.partenables[p] = 1;
+            }
+            PartEdit::Disable(p) => {
+                assert_eq!(actual.partenables[p], 1);
+                assert!(
+                    actual.partenables.iter().filter(|v| **v == 1).count() > 1,
+                    "native last-part protection must not be tripped"
+                );
+                actual.partenables[p] = 0;
+            }
+            PartEdit::Focus(p) => actual.stencilnr_in_focus = p as i32,
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        calls,
+        [
+            PartEdit::Enable(2),
+            PartEdit::Disable(0),
+            PartEdit::Disable(1),
+            PartEdit::Disable(3),
+            PartEdit::Focus(2)
+        ]
+    );
+    assert_eq!(actual, desired);
+    let mut calls = vec![];
+    apply_part_changes(&part_changes(&actual, &actual).unwrap(), |edit| {
+        calls.push(edit);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        calls,
+        [PartEdit::Focus(2)],
+        "same state does not restart any part's voices"
+    );
+}
+
+#[test]
+fn narrow_parts_keep_full_apply_for_other_fields_and_unsupported_handoffs() {
+    use super::part_changes;
+    let before = Performance::default().multis[0];
+    let mut desired = before;
+    desired.patchnums[1] = 8;
+    assert!(part_changes(&before, &desired).is_none());
+    desired = before;
+    desired.name[0] = b'X';
+    assert!(part_changes(&before, &desired).is_none());
+    desired = before;
+    desired.part_volumes[0] = 0.5;
+    assert!(part_changes(&before, &desired).is_none());
+    let mut before_zero = before;
+    before_zero.part_volumes[0] = 0.;
+    desired = before_zero;
+    desired.part_volumes[0] = -0.;
+    assert!(
+        part_changes(&before_zero, &desired).is_none(),
+        "preserve volume bits"
+    );
+    desired = before;
+    desired.partenables = [0; 4];
+    assert!(part_changes(&before, &desired).is_none());
+    desired = before;
+    desired.stencilnr_in_focus = 1;
+    assert!(
+        part_changes(&before, &desired).is_none(),
+        "Off focus keeps native fallback"
+    );
+    desired = before;
+    desired.partenables[1] = 2;
+    assert!(part_changes(&before, &desired).is_none());
+    let mut handoff = before;
+    handoff.patchnums[1] = handoff.patchnums[0];
+    desired = handoff;
+    desired.partenables = [0, 1, 0, 0];
+    desired.stencilnr_in_focus = 1;
+    let mut perf = Performance::default();
+    perf.multis[0] = desired;
+    perf.validate().unwrap();
+    assert!(
+        part_changes(&handoff, &desired).is_none(),
+        "enable-first would hit an active duplicate, despite a valid final state"
+    );
+    perf.multis[0] = before;
+    perf.multis[0].patchnums[2] = perf.multis[0].patchnums[1];
+    perf.multis[0].partenables = [1, 1, 1, 0];
+    assert_eq!(
+        perf.validate().unwrap_err(),
+        "A preset cannot occupy two parts",
+        "two simultaneous additions sharing a preset are rejected before planning/native calls"
+    );
+}
+
+/// The pinned engine's part calls as read statically from libgr.so.1.0.1
+/// (never run here): the IPC multi and the engine's own focused part each
+/// changes, and the GUI notifications sent while visual feedback is on.
+pub(crate) struct NativeParts {
+    pub(crate) multi: abi::Multi,
+    focus: i32,
+    pub(crate) events: Vec<(u8, u8)>,
+}
+impl NativeParts {
+    fn new(multi: &abi::Multi) -> Self {
+        Self {
+            multi: *multi,
+            focus: multi.stencilnr_in_focus,
+            events: vec![],
+        }
+    }
+    fn on(&self) -> usize {
+        self.multi.partenables.iter().filter(|v| **v != 0).count()
+    }
+    fn slot(&self, part: usize) -> u8 {
+        self.multi.patchnums[part] as u8
+    }
+    fn focus_part(&mut self, part: usize) {
+        self.focus = part as i32;
+        self.multi.stencilnr_in_focus = part as i32;
+    }
+    fn call(&mut self, edit: super::PartEdit) -> Result<()> {
+        use super::PartEdit::*;
+        match edit {
+            // synth_enable_part @0x1c510: refuses a preset another part
+            // plays (DUPLICATE); counts parts on before setting this one.
+            Enable(p) => {
+                if (0..4).any(|q| {
+                    q != p && self.multi.partenables[q] == 1 && self.slot(q) == self.slot(p)
+                }) {
+                    self.events.push((30, 0));
+                    return Err("native refusal".into());
+                }
+                if self.on() == 1 {
+                    let focused = self.focus == p as i32;
+                    self.events
+                        .push((25, if focused { 0 } else { p as u8 + 1 }));
+                }
+                self.multi.partenables[p] = 1;
+                self.focus_part(p);
+                self.events.push((10, self.slot(p)));
+            }
+            // synth_disable_part @0x18be0: refuses an Off part or the last
+            // part; otherwise focuses the lowest-numbered part still on.
+            Disable(p) => {
+                if self.multi.partenables[p] != 1 || self.on() == 1 {
+                    return Err("native refusal".into());
+                }
+                self.multi.partenables[p] = 0;
+                let focus = (0..4).find(|q| self.multi.partenables[*q] == 1).unwrap();
+                self.focus_part(focus);
+                if self.on() == 1 {
+                    self.events.push((25, 0));
+                }
+                self.events.push((10, self.slot(focus)));
+            }
+            // gr_focus_part @0x1961c -> update_preset_to_uis @0x29d98
+            Focus(f) => {
+                if self.multi.partenables[f] != 0 {
+                    self.focus_part(f);
+                    self.events.extend([(6, 0), (10, self.slot(f))]);
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Full apply: Device::multi writes the multi to IPC, then
+    /// gr_multitimbral_ipc2engine @0xfdc8 enables each part on and disables
+    /// each part off (refused silently), then reloads IPC's focus (0xffc8),
+    /// which each enable rewrote, for gr_focus_part. Device::multi's
+    /// synth_focus_part then restores the requested focus, sending nothing.
+    fn full_apply(&mut self, multi: &abi::Multi) {
+        self.walk(multi);
+        self.focus_part(multi.stencilnr_in_focus as usize);
+    }
+    /// gr_multitimbral_ipc2engine's walk over `multi`, without any host
+    /// refocus afterwards.
+    fn walk(&mut self, multi: &abi::Multi) {
+        self.multi = *multi;
+        for p in 0..4 {
+            let _ = self.call(if multi.partenables[p] != 0 {
+                super::PartEdit::Enable(p)
+            } else {
+                super::PartEdit::Disable(p)
+            });
+        }
+        if let Ok(f) = usize::try_from(self.multi.stencilnr_in_focus) {
+            let _ = self.call(super::PartEdit::Focus(f));
+        }
+    }
+}
+/// One part request as Device::multi runs it against the simulated engine:
+/// the request, validation, the branch (narrow part edits or full apply),
+/// the native calls and what Device::multi records as owed.
+pub(crate) struct NativeRun {
+    pub(crate) desired: abi::Multi,
+    pub(crate) narrow: bool,
+    pub(crate) reached: abi::Multi,
+    pub(crate) owed: Vec<super::EchoStep>,
+    pub(crate) events: Vec<(u8, u8)>,
+}
+pub(crate) fn run_on_native(
+    before: &abi::Multi,
+    request: impl FnOnce(&mut abi::Multi),
+) -> NativeRun {
+    let mut desired = *before;
+    request(&mut desired);
+    let mut perf = Performance::default();
+    perf.multis[0] = desired;
+    perf.validate().unwrap();
+    let mut native = NativeParts::new(before);
+    let changes = super::part_changes(before, &desired);
+    let owed = match &changes {
+        Some(changes) => {
+            let (applied, result) = super::apply_recorded(changes, |edit| native.call(edit));
+            result.unwrap();
+            super::part_echo(&applied, before)
+        }
+        None => {
+            native.full_apply(&desired);
+            super::full_apply_echo(&desired)
+        }
+    };
+    NativeRun {
+        desired,
+        narrow: changes.is_some(),
+        reached: native.multi,
+        owed,
+        events: native.events,
+    }
+}
+
+/// Selecting multi `next` as synth_set_multi_preset @0x18aac does: set the
+/// index, then gr_multitimbral_ipc2engine's walk over the backed-up `next`;
+/// then select_multi's refocus and what it owes.
+pub(crate) fn select_multi_on_native(previous: &abi::Multi, next: &abi::Multi) -> NativeRun {
+    let mut native = NativeParts::new(previous);
+    native.walk(next);
+    if let Some(focus) = super::walk_focus(next) {
+        // synth_focus_part: IPC focus only, no notification.
+        native.focus_part(focus as usize);
+    }
+    NativeRun {
+        desired: *next,
+        narrow: false,
+        reached: native.multi,
+        owed: super::full_apply_echo(next),
+        events: native.events,
+    }
+}
+
+#[test]
+fn selecting_a_multi_owes_the_walks_notifications() {
+    use super::consume_echo;
+    let multi = |patchnums, partenables, focus| abi::Multi {
+        patchnums,
+        partenables,
+        stencilnr_in_focus: focus,
+        ..Default::default()
+    };
+    let cases = [
+        (
+            multi([0, 1, 2, 3], [1, 0, 0, 0], 0),
+            multi([4, 5, 6, 7], [1, 1, 0, 0], 0),
+        ),
+        (
+            multi([0, 1, 2, 3], [1, 1, 1, 1], 2),
+            multi([9, 2, 30, 7], [0, 1, 0, 1], 1),
+        ),
+        (
+            multi([5, 9, 2, 7], [0, 0, 1, 0], 2),
+            multi([12, 3, 8, 1], [0, 0, 1, 0], 2),
+        ),
+        // Four parts on, focus on the first: the walk alone ends on part 4.
+        (
+            multi([8, 9, 10, 11], [1, 1, 1, 1], 2),
+            multi([2, 21, 5, 17], [1, 1, 1, 1], 0),
+        ),
+    ];
+    for (previous, next) in cases {
+        let run = select_multi_on_native(&previous, &next);
+        // The chosen multi keeps its stored focus, which the walk alone
+        // would leave on the last part on.
+        assert_eq!(run.reached.stencilnr_in_focus, next.stencilnr_in_focus);
+        let mut walk_only = NativeParts::new(&previous);
+        walk_only.walk(&next);
+        let last = (0..4).rev().find(|p| next.partenables[*p] != 0).unwrap();
+        assert_eq!(walk_only.multi.stencilnr_in_focus, last as i32);
+        let on: Vec<usize> = (0..4).filter(|p| next.partenables[*p] != 0).collect();
+        let slot = |p: usize| next.patchnums[p] as u8;
+        let mut expected: Vec<(u8, u8)> = on.iter().map(|p| (10, slot(*p))).collect();
+        expected.extend([(6, 0), (10, slot(*on.last().unwrap()))]);
+        let heads: Vec<_> = run.events.iter().filter(|e| e.0 != 25).copied().collect();
+        assert_eq!(heads, expected, "{next:?}");
+        let mut owed = run.owed.clone();
+        for (action, value) in &run.events {
+            assert!(!consume_echo(&mut owed, 9, 0));
+            assert!(!consume_echo(&mut owed, 5, 1));
+            assert!(consume_echo(&mut owed, *action, *value), "{next:?}");
+        }
+        assert!(owed.is_empty());
+        // The refocus sent nothing, so the next preset press is the player's.
+        assert!(!consume_echo(&mut owed, 6, 0));
+        assert!(!consume_echo(&mut owed, 10, next.patchnums[0] as u8));
+        let mut owed = run.owed.clone();
+        assert!(
+            !consume_echo(&mut owed, 6, 0),
+            "a preset press is not the echo"
+        );
+    }
+}
+
+#[test]
+fn parts_on_off_takes_the_narrow_path_and_owes_what_the_engine_sends() {
+    use super::{consume_echo, part_changes, toggle_part};
+    for patchnums in [[0, 1, 2, 3], [5, 9, 2, 7]] {
+        let multi = |partenables, focus| abi::Multi {
+            patchnums,
+            partenables,
+            stencilnr_in_focus: focus,
+            ..Default::default()
+        };
+        let slot = |p: usize| patchnums[p] as u8;
+        // The previous request left focus on the part it turned off, which
+        // full apply took (no expectation, so the engine's report went Main).
+        let before = multi([1, 1, 0, 1], 0);
+        let mut old = before;
+        old.partenables[0] = 0;
+        assert!(part_changes(&before, &old).is_none());
+        // (enables, focus, toggled part) -> (enables, focus, engine events)
+        let cases = [
+            // The focused part off: the lowest part still on takes focus.
+            (
+                ([1, 1, 0, 1], 0, 0),
+                ([0, 1, 0, 1], 1, vec![(10, slot(1)), (6, 0), (10, slot(1))]),
+            ),
+            (
+                ([1, 1, 0, 1], 3, 3),
+                ([1, 1, 0, 0], 0, vec![(10, slot(0)), (6, 0), (10, slot(0))]),
+            ),
+            // Down to one part: SET_MULTIDISPLAY first.
+            (
+                ([1, 0, 0, 1], 0, 0),
+                (
+                    [0, 0, 0, 1],
+                    3,
+                    vec![(25, 0), (10, slot(3)), (6, 0), (10, slot(3))],
+                ),
+            ),
+            // An unfocused part off: native focus moves, the host restores it.
+            (
+                ([1, 1, 0, 1], 3, 1),
+                ([1, 0, 0, 1], 3, vec![(10, slot(0)), (6, 0), (10, slot(3))]),
+            ),
+            // A part on keeps focus (b5118 of the native audit).
+            (
+                ([1, 0, 0, 0], 0, 1),
+                (
+                    [1, 1, 0, 0],
+                    0,
+                    vec![(25, 2), (10, slot(1)), (6, 0), (10, slot(0))],
+                ),
+            ),
+        ];
+        for ((enables, focus, part), (after, focus_after, events)) in cases {
+            let run = run_on_native(&multi(enables, focus), |m| toggle_part(m, part));
+            assert!(run.narrow);
+            let case = format!("{patchnums:?} {enables:?} focus {focus} toggle {part}");
+            assert_eq!(
+                (run.desired.partenables, run.desired.stencilnr_in_focus),
+                (after, focus_after),
+                "{case}"
+            );
+            assert_eq!(run.reached, run.desired, "{case}: the engine reaches it");
+            assert_eq!(run.events, events, "{case}");
+            // Every notification is owed in order; WIN_NOTIFY and encoder
+            // turns between them neither match nor end the expectation.
+            let mut owed = run.owed.clone();
+            for (action, value) in &run.events {
+                assert!(!consume_echo(&mut owed, 9, 0));
+                assert!(!consume_echo(&mut owed, 5, 1));
+                assert!(consume_echo(&mut owed, *action, *value), "{case}");
+            }
+            assert!(owed.is_empty(), "{case}");
+            // The player's preset press before the report is not the echo.
+            let mut owed = run.owed.clone();
+            assert!(!consume_echo(&mut owed, 6, 0), "{case}");
+            assert!(owed.is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn preset_assignment_owes_the_full_apply_notifications() {
+    use super::consume_echo;
+    // perf_assign's request: put preset `cell` on `part`.
+    let assign = |part: usize, cell: i32| move |m: &mut abi::Multi| m.patchnums[part] = cell;
+    let multi = |patchnums, partenables, focus| abi::Multi {
+        patchnums,
+        partenables,
+        stencilnr_in_focus: focus,
+        ..Default::default()
+    };
+    // The two actual-device cases (preset-assignment-native-trace.log):
+    // focused part 1 slot 0 -> 4, then Off part 2 slot 1 -> 5. Both report
+    // SET_MULTIDISPLAY 0, SET_PRESET 4, MAIN, SET_PRESET 4.
+    let run = run_on_native(&multi([0, 1, 2, 3], [1, 0, 0, 0], 0), assign(0, 4));
+    assert!(!run.narrow, "a slot change takes full apply");
+    assert_eq!(run.events, [(25, 0), (10, 4), (6, 0), (10, 4)]);
+    let run = run_on_native(&run.reached, assign(1, 5));
+    assert_eq!(run.events, [(25, 0), (10, 4), (6, 0), (10, 4)]);
+    // Several parts on: the walk's closing report names the last part on,
+    // not the requested focus, which the host then restores silently. Parts
+    // 1, 2 and 4 on, focus part 2, slot 6 onto part 4 (review of 705df82).
+    for (patchnums, slots) in [([0, 1, 2, 3], [0, 1, 6]), ([5, 9, 2, 7], [5, 9, 6])] {
+        let run = run_on_native(&multi(patchnums, [1, 1, 0, 1], 1), assign(3, 6));
+        assert_eq!(
+            run.events,
+            [
+                (10, slots[0]),
+                (10, slots[1]),
+                (10, slots[2]),
+                (6, 0),
+                (10, 6)
+            ]
+        );
+        assert_eq!(run.reached.stencilnr_in_focus, 1, "focus stays on part 2");
+    }
+    // Further shapes, identity and not: focus before, on or after the last
+    // part on; the part assigned on or off.
+    let cases = [
+        (multi([0, 1, 2, 3], [1, 1, 0, 1], 1), 3, 6),
+        (multi([5, 9, 2, 7], [1, 1, 0, 1], 1), 3, 6),
+        (multi([0, 1, 2, 3], [1, 1, 0, 1], 3), 0, 8),
+        (multi([5, 9, 2, 7], [1, 1, 0, 1], 3), 1, 11),
+        (multi([5, 9, 2, 7], [1, 1, 1, 0], 0), 3, 12),
+        (multi([5, 9, 2, 7], [0, 0, 1, 0], 2), 0, 20),
+        (multi([5, 9, 2, 7], [0, 1, 1, 0], 1), 3, 31),
+    ];
+    for (before, part, cell) in cases {
+        let run = run_on_native(&before, assign(part, cell));
+        let case = format!("{before:?} part {part} -> {cell}");
+        assert!(!run.narrow, "{case}");
+        assert_eq!(run.reached, run.desired, "{case}: the engine reaches it");
+        let on: Vec<usize> = (0..4).filter(|p| before.partenables[*p] != 0).collect();
+        let last = *on.last().unwrap();
+        let slot = |p: usize| run.desired.patchnums[p] as u8;
+        let mut expected: Vec<(u8, u8)> = on.iter().map(|p| (10, slot(*p))).collect();
+        expected.extend([(6, 0), (10, slot(last))]);
+        let heads: Vec<_> = run.events.iter().filter(|e| e.0 != 25).copied().collect();
+        assert_eq!(heads, expected, "{case}");
+        // Every notification is owed in order, with WIN_NOTIFY and encoder
+        // turns between them.
+        let mut owed = run.owed.clone();
+        for (action, value) in &run.events {
+            assert!(!consume_echo(&mut owed, 9, 0));
+            assert!(!consume_echo(&mut owed, 5, 1));
+            assert!(consume_echo(&mut owed, *action, *value), "{case}");
+        }
+        assert!(owed.is_empty(), "{case}");
+        // The player's preset press before the report is not the echo.
+        let mut owed = run.owed.clone();
+        assert!(!consume_echo(&mut owed, 6, 0), "{case}");
+        assert!(owed.is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn narrow_parts_stop_at_native_refusal_without_running_removals_or_focus() {
+    use super::{apply_part_changes, part_changes, PartEdit};
+    let before = Performance::default().multis[0];
+    let mut desired = before;
+    desired.partenables = [0, 1, 1, 0];
+    desired.stencilnr_in_focus = 1;
+    let mut actual = before;
+    let mut calls = vec![];
+    let result = apply_part_changes(&part_changes(&before, &desired).unwrap(), |edit| {
+        calls.push(edit);
+        match edit {
+            PartEdit::Enable(1) => {
+                actual.partenables[1] = 1;
+                Ok(())
+            }
+            PartEdit::Enable(2) => Err("native refusal".into()),
+            _ => panic!("no later commands may run after refusal"),
+        }
+    });
+    assert_eq!(result.unwrap_err(), "native refusal");
+    assert_eq!(calls, [PartEdit::Enable(1), PartEdit::Enable(2)]);
+    assert_eq!(
+        actual.partenables,
+        [1, 1, 0, 0],
+        "substituted native state remains partially applied, not fabricated desired state"
+    );
+}
+
+#[test]
 fn native_stencil_preserves_asymmetry_and_subpixel_amplitude() {
     let raw = [
         0.,
@@ -28,7 +566,9 @@ fn native_stencil_preserves_asymmetry_and_subpixel_amplitude() {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("gr1-{}-{name}", std::process::id()));
+    static INVOCATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = INVOCATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("gr1-{}-{name}-{id}", std::process::id()));
     fs::create_dir(&path).unwrap();
     path
 }
@@ -83,9 +623,18 @@ fn all_visible_settings_have_a_native_or_operation_binding() {
             assert!(binding.write(&mut state, s.default), "{}", s.id);
         } else if let Some((key, _)) = bindings::system(&s.id) {
             assert!(system.number(key).is_ok(), "{}", s.id);
+        } else if crate::post_fx::supports(&s.id) {
+            let mut post = crate::post_fx::Bank::default();
+            post.set(&s.id, s.default).unwrap();
+            assert_eq!(post.get(&s.id), Some(s.default));
+        } else if crate::motion::supports(&s.id) {
+            let mut motion = crate::motion::Bank::default();
+            motion.set(&s.id, s.default).unwrap();
+            assert_eq!(motion.get(&s.id), Some(s.default));
         } else {
             assert!(
                 s.id.starts_with("voice")
+                    || crate::resonator::supports(&s.id)
                     || ["normalize", "sample_size", "samba", "matrix_mode"]
                         .contains(&s.id.as_str()),
                 "Unconnected setting: {}",
@@ -484,4 +1033,277 @@ fn capture_loading_refreshes_native_identity_before_any_loader_call() {
     )
     .unwrap();
     assert_eq!(loads.get(), 1);
+}
+
+// The fixture substitutes only native sample capture/writing. Directory staging,
+// stock Document formatting, extras preservation, replacement and reopen are real.
+pub(crate) fn matrix_disk_roundtrip(shared: &crate::resonator::Shared) -> crate::resonator::Shared {
+    disk_roundtrip(shared, None)
+}
+pub(crate) fn capture_disk_roundtrip(
+    shared: &crate::resonator::Shared,
+    take: &std::path::Path,
+) -> crate::resonator::Shared {
+    disk_roundtrip(shared, Some(take))
+}
+fn disk_roundtrip(
+    shared: &crate::resonator::Shared,
+    take: Option<&std::path::Path>,
+) -> crate::resonator::Shared {
+    let root = temp("audio-matrix-recall");
+    let folder = root.join("performance01");
+    performance_fixture(&folder, "Matrix fixture");
+    fs::write(folder.join("owner-notes.txt"), "preserve").unwrap();
+    let (mut performance, mut patches) = super::read_performance(&folder).unwrap();
+    let original_take = take.map(|p| fs::read(p).unwrap());
+    if let Some(take) = take {
+        patches[0].put("sample", take.file_name().unwrap().to_str().unwrap());
+        patches[0].put("name", "Captured mix");
+        patches[0].put("sample_dirty", "True");
+        patches[0].put("capture_note", "unknown metadata survives");
+        fs::write(folder.join("000/owner-notes.txt"), "patch extra").unwrap();
+    }
+    let encoded = shared.encode();
+    if let Some(g) = &shared.graph {
+        for (n, node) in g.numberz.iter().enumerate() {
+            assert_eq!(
+                encoded["audio_matrix"]["numberz"][n]["settings"]["program"],
+                crate::numberz::program(node.bank.get("post_numberz_program").unwrap() as usize).id
+            );
+            assert!(encoded["audio_matrix"]["numberz"][n]["settings"]
+                .get("post_numberz_program")
+                .is_none());
+        }
+    }
+    performance
+        .document
+        .put(crate::resonator::SHARED_KEY, encoded);
+    super::save_performance_directory(&folder, &performance, |directory, i| {
+        super::write_patch_files(directory, &patches[i], |destination| {
+            if let Some(take) = take.filter(|_| i == 0) {
+                fs::copy(take, destination).map_err(|e| e.to_string())?;
+                Ok(())
+            } else {
+                fs::write(destination, []).map_err(|e| e.to_string())
+            }
+        })
+    })
+    .unwrap();
+    // Recall cannot depend on the original capture folder still being present.
+    let moved_take = take.map(|take| {
+        let moved = take.with_extension("source-away");
+        assert!(!moved.exists());
+        fs::rename(take, &moved).unwrap();
+        moved
+    });
+    drop(performance);
+    drop(patches);
+    let (reopened, patches) = super::read_performance(&folder).unwrap();
+    assert_eq!(patches.len(), 32);
+    assert_eq!(
+        fs::read_to_string(folder.join("owner-notes.txt")).unwrap(),
+        "preserve"
+    );
+    let saved = serde_json::from_str(reopened.document.text(crate::resonator::SHARED_KEY)).unwrap();
+    let recalled = crate::resonator::Shared::recall(&saved, &Default::default()).unwrap();
+    assert_eq!(&recalled, shared);
+    if let Some(take) = take {
+        let copied =
+            super::resolve_sample(&folder.join("000/Captured mix.grp"), &patches[0]).unwrap();
+        assert!(copied.starts_with(&folder));
+        assert_eq!(fs::read(&copied).unwrap(), *original_take.as_ref().unwrap());
+        assert_eq!(patches[0].text("sample_dirty"), "False");
+        assert_eq!(patches[0].text("capture_note"), "unknown metadata survives");
+        assert_eq!(
+            fs::read_to_string(folder.join("000/owner-notes.txt")).unwrap(),
+            "patch extra"
+        );
+        if let Some(out) = std::env::var_os("GR1_PERSISTENCE_EVIDENCE_DIR") {
+            fs::copy(
+                &copied,
+                std::path::Path::new(&out).join("reopened-capture.wav"),
+            )
+            .unwrap();
+        }
+        // Exercise the real transaction's cleanup after a native writer fails
+        // halfway through. The published folder and prior backup stay intact.
+        fn tree(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+            fn walk(
+                root: &std::path::Path,
+                path: &std::path::Path,
+                files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
+            ) {
+                for entry in fs::read_dir(path).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        walk(root, &path, files);
+                    } else {
+                        files.insert(
+                            path.strip_prefix(root).unwrap().to_owned(),
+                            fs::read(path).unwrap(),
+                        );
+                    }
+                }
+            }
+            let mut files = Default::default();
+            walk(root, root, &mut files);
+            files
+        }
+        let before = tree(&root);
+        let error = super::save_performance_directory(&folder, &reopened, |directory, i| {
+            super::write_patch_files(directory, &patches[i], |destination| {
+                if i == 17 {
+                    fs::write(destination, b"partial native write").map_err(|e| e.to_string())?;
+                    return Err("injected sample writer failure".into());
+                }
+                fs::copy(
+                    super::resolve_sample(
+                        &patch_file(&folder.join(format!("{i:03}")))?,
+                        &patches[i],
+                    )?,
+                    destination,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+        })
+        .unwrap_err();
+        assert_eq!(error, "injected sample writer failure");
+        assert_eq!(
+            tree(&root),
+            before,
+            "failure preserves project and previous backup bytes"
+        );
+        assert!(!root.join(".performance01.gr1-ui-stage").exists());
+        let (after, docs) = super::read_performance(&folder).unwrap();
+        assert_eq!(after.document, reopened.document);
+        assert_eq!(docs, patches);
+        fs::rename(moved_take.unwrap(), take).unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+    recalled
+}
+#[test]
+fn complete_performance_reopens_audio_matrix_instances_ports_gains_and_settings() {
+    let mut shared = crate::resonator::Shared::default();
+    let mut graph = crate::audio_graph::Graph::default();
+    graph.second.set("rings_note", 67.).unwrap();
+    for program in [7., 43.] {
+        let id = graph.add().unwrap();
+        let node = graph.numberz.iter_mut().find(|n| n.id == id).unwrap();
+        node.bank.set("post_numberz_program", program).unwrap();
+        node.bank.set("post_numberz_pot1", 87.).unwrap();
+        node.bank.set("post_numberz_enabled", 1.).unwrap();
+    }
+    graph.routes.clear();
+    graph.set_gain(
+        crate::audio_graph::Port {
+            node: 9,
+            channel: 1,
+        },
+        crate::audio_graph::Port {
+            node: 10,
+            channel: 0,
+        },
+        -0.73,
+    );
+    shared.graph = Some(graph);
+    matrix_disk_roundtrip(&shared);
+}
+
+/// A preset visit the host makes for an operation (gr_set_monotimbral,
+/// gr_set_preset, restore_multi's multi walk, install_patch's re-select)
+/// reports MAIN and SET_PRESET while visual feedback is on: parts_set_preset
+/// 0x1a0ec, gr_set_monotimbral 0x19af8, gr_focus_part 0x1966c and
+/// synth_enable_part 0x1c6bc/0x1c760 all test 0x1b6a60 first. Copy to all,
+/// Clear performance, patch copy and Revert left Presets for Main. Device
+/// cannot run here (native engine), so check that each visit sits inside the
+/// stock save_perf/load_performance bracket in its own function.
+#[test]
+fn host_preset_visits_run_with_visual_feedback_off() {
+    let source = include_str!("mod.rs");
+    let visits = [
+        "(self.engine.api.gr_set_preset)(",
+        "(self.engine.api.gr_set_monotimbral)(",
+        "self.restore_multi()",
+        "self.install_patch(",
+    ];
+    let header = |line: &str| {
+        let indent = line.len() - line.trim_start().len();
+        let t = line.trim_start();
+        let t = ["pub fn ", "pub(crate) fn ", "pub(super) fn ", "fn "]
+            .iter()
+            .find_map(|p| t.strip_prefix(p))?;
+        (indent <= 4).then(|| t.split(['(', '<']).next().unwrap().to_string())
+    };
+    let lines: Vec<&str> = source.lines().collect();
+    let starts: Vec<(usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| header(l).map(|n| (i, n)))
+        .collect();
+    let mut visited = Vec::new();
+    for (k, (start, name)) in starts.iter().enumerate() {
+        // install_patch is checked where it is called.
+        if name == "install_patch" {
+            continue;
+        }
+        let end = starts.get(k + 1).map_or(lines.len(), |s| s.0);
+        let body = &lines[*start..end];
+        let mut off = false;
+        let mut seen = false;
+        for line in body {
+            if line.contains("(self.engine.api.gr_visual_updates_off)()") {
+                off = true;
+            } else if line.contains("(self.engine.api.gr_visual_updates_on)()") {
+                off = false;
+            } else if visits.iter().any(|v| line.contains(v)) && !line.contains("fn ") {
+                assert!(off, "{name}: preset visit with visual feedback on: {line}");
+                seen = true;
+            }
+        }
+        assert!(!off, "{name} leaves visual feedback off");
+        if seen {
+            visited.push(name.as_str());
+        }
+    }
+    visited.sort();
+    assert_eq!(
+        visited,
+        [
+            "capture_all",
+            "copy_from",
+            "initialize_performance",
+            "install_performance",
+            "load_patch"
+        ]
+    );
+}
+
+#[test]
+fn a_cv_amount_keeps_its_matrix_entry_in_step() {
+    // Patch Mod CV1 0 -> +2 -> cancel kept "+2" on the device: the snapshot
+    // carried the engine's 0.02 matrix entry, which gr_update_modmatrix
+    // (nonzero entries only) applied over set_cv1amt's restored 0.
+    let mut p = abi::Ipc::default();
+    p.cv1dest = 0;
+    p.cv2dest = 4;
+    p.cv1amt = 0.02;
+    p.mod_matrix[2 * 11] = 0.02;
+    let cv1 = bindings::patch("cv1_amount").unwrap();
+    cv1.write(&mut p, 0.);
+    super::link_cv_route(&mut p, "cv1_amount");
+    assert_eq!(
+        (p.cv1amt, p.mod_matrix[2 * 11]),
+        (0., 0.),
+        "cancel clears the route"
+    );
+    let cv2 = bindings::patch("cv2_amount").unwrap();
+    cv2.write(&mut p, 35.);
+    super::link_cv_route(&mut p, "cv2_amount");
+    assert_eq!(p.mod_matrix[3 * 11 + 4], p.cv2amt);
+    // Other settings leave the matrix alone.
+    let before = p.mod_matrix;
+    super::link_cv_route(&mut p, "cutoff");
+    assert_eq!(p.mod_matrix, before);
 }
