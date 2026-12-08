@@ -4,7 +4,14 @@ GR-1 Phoenix continues the GR-1 UI project and is released as a preview while
 it is tested. The original GR-1 granular engine, the firmware 3.4.4 target and
 saved data are retained.
 
-## New
+## 0.2.1
+
+- Phoenix also starts on GR-1 units with a Raspberry Pi 3 Model B. It is
+  untested there and has less processing headroom than on the 3 Model B Plus
+  (1.2 GHz instead of 1.4 GHz), so heavy routing may need lighter settings.
+  Other boards keep the original interface.
+
+## New in 0.2
 
 - **Modules:** one bar, Routing first, then each module in the chain, on or
   off, with its full face; Shift + Select switches a module on or off. Serial
@@ -34,7 +41,8 @@ saved data are retained.
 
 ## Known limits
 
-- Built for GR-1 units with a Raspberry Pi 3 Model B Plus. Processing capacity
+- Built for GR-1 units with a Raspberry Pi 3 Model B Plus; the 3 Model B is
+  untested and has less headroom. Processing capacity
   depends on the chosen effects, routes and granular load.
 - FX programs load on Select. Changing between processor sets briefly fades.
 - Added FX and Resonate instances have their own CV; MIDI and macro

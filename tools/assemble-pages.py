@@ -2,8 +2,9 @@
 """Assemble the Pages site: the current build at the root, each earlier release
 unchanged under versions/<tag>/, a notice on earlier pages and versions.json.
 
-With --preview DIR the newest earlier release stays at the root with a banner
-inviting visitors to the current build, which is served under DIR/."""
+With --preview DIR an earlier release stays at the root with a banner inviting
+visitors to the current build, which is served under DIR/. --stable TAG names
+that release; without it the newest earlier release stays."""
 import argparse
 import html
 import json
@@ -74,9 +75,10 @@ def insert_banner(page, banner, tag):
     page.write_text(source.replace('<body>', '<body>' + banner, 1))
 
 
-def assemble(site, releases, version, output, preview=None):
+def assemble(site, releases, version, output, preview=None, stable=None):
     """site: this build's website; releases: [{tag, name, published, archive}].
-    preview: directory for this build when the newest earlier release keeps the root."""
+    preview: directory for this build when an earlier release keeps the root;
+    stable: that release's tag (default: the newest earlier release)."""
     listed = []
     for release in releases:
         if not TAG.fullmatch(release['tag']):
@@ -85,11 +87,15 @@ def assemble(site, releases, version, output, preview=None):
         raise SystemExit(f'unexpected preview directory {preview!r}')
     earlier = [r for r in sorted(releases, key=lambda r: [int(n) for n in r['tag'][1:].split('.')],
                                  reverse=True) if r['tag'] != f'v{version}']
+    if stable is not None and (not preview or stable not in [r['tag'] for r in earlier]):
+        raise SystemExit(f'--stable {stable} needs --preview and an earlier release with that tag')
     current = output
     prefix = ''  # From the current build's directory to the site root.
+    latest = '../../../web/'  # From an earlier release's page to the current build.
     if preview and earlier:
-        stable = earlier.pop(0)
+        stable = earlier.pop([r['tag'] for r in earlier].index(stable) if stable else 0)
         unpack(stable['archive'], output)
+        latest = f'../../../{preview}/web/'
         current = output / preview
         prefix = '../'
         insert_banner(output / 'web/index.html', teaser(f'../{preview}/web/'), stable['tag'])
@@ -101,10 +107,11 @@ def assemble(site, releases, version, output, preview=None):
         target = output / 'versions' / tag
         target.parent.mkdir(exist_ok=True)
         unpack(release['archive'], target)
-        insert_banner(target / 'web/index.html', notice(release, '../../../web/'), tag)
+        insert_banner(target / 'web/index.html', notice(release, latest), tag)
         listed.append({'tag': tag, 'name': release['name'] or tag,
                        'published': release['published'][:10],
                        'path': f'{prefix}versions/{tag}/web/'})
+    listed.sort(key=lambda r: [int(n) for n in r['tag'][1:].split('.')], reverse=True)
     # The current build's page reads ../versions.json and links ../<path>.
     (current / 'versions.json').write_text(json.dumps(listed, indent=1) + '\n')
     return listed
@@ -119,7 +126,9 @@ def main():
                         help=f'directory holding <tag>/{ARCHIVE}')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--preview', help='serve this build under this directory and keep '
-                        'the newest earlier release at the root')
+                        'an earlier release at the root')
+    parser.add_argument('--stable', help='with --preview, the tag of the release kept at the '
+                        'root (default: the newest earlier release)')
     args = parser.parse_args()
     releases = []
     for r in json.loads(args.releases.read_text()):
@@ -131,7 +140,7 @@ def main():
             print(f'{r["tagName"]}: no {ARCHIVE}; not listed')
     root = Path(__file__).resolve().parent.parent
     for r in assemble(args.site, releases, current_version(root), args.output,
-                       args.preview):
+                       args.preview, args.stable):
         print(f'{r["tag"]}: {r["path"]}')
 
 

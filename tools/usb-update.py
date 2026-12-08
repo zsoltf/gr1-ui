@@ -21,7 +21,9 @@ trap '' USR1 USR2
 cd /home/sysop/GR-1/grui || exit 1
 stock() { exec /bin/sh ./run-stock.sh; }
 case "$(uname -m)" in armv7l) ;; *) stock ;; esac
-grep -q 'Raspberry Pi 3 Model B Plus Rev 1.3' /proc/device-tree/model || stock
+# Pi 3 Model B and Model B Plus share the Cortex-A53 the build targets; any
+# other board keeps the original interface.
+grep -q 'Raspberry Pi 3 Model B' /proc/device-tree/model || stock
 # usbmount mounts a stick about five seconds after this service starts. Wait
 # while an attached USB disk or partition is not mounted yet, up to 30 seconds.
 pending() {

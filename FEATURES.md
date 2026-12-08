@@ -170,7 +170,8 @@ instrument, rather than claims that the original GR-1 lacked these functions.
 ## Installation, preview and engineering work
 
 - One Rust interface using the original GR-1 engine on the existing OS,
-  targeting official firmware 3.4.4 on the supported Pi 3 Model B Plus hardware.
+  targeting official firmware 3.4.4 on a Pi 3 Model B Plus (tested) or
+  3 Model B (untested).
 - An owner-side browser installer that combines the public UI package with
   the owner's official firmware file locally, producing a private USB update.
 - The original interface still starts from a startup file on a USB stick.

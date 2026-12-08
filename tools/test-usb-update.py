@@ -42,12 +42,16 @@ class UsbChecks(unittest.TestCase):
     def test_boot_selects_one_host_and_preserves_usb_recovery(self):
         # Substitute only machine paths and external hardware/checksum commands.
         # Both hosts print an identity; no vendor or ARM code is executed.
-        # (name, file on the stick, healthy runtime, host)
-        cases = [('normal', None, True, 'new'),
-                 ('recovery', usb.RECOVERY_NAME, True, 'stock'),
-                 ('update file left on the stick', 'gr1_firmware_3.4.4_ui_bbbbbbb.tgz', True, 'new'),
-                 ('damaged', None, False, 'stock')]
-        for name, marker, healthy, expected in cases:
+        # (name, file on the stick, healthy runtime, board, host)
+        plus = 'Raspberry Pi 3 Model B Plus Rev 1.3'
+        cases = [('normal', None, True, plus, 'new'),
+                 ('recovery', usb.RECOVERY_NAME, True, plus, 'stock'),
+                 ('update file left on the stick', 'gr1_firmware_3.4.4_ui_bbbbbbb.tgz', True, plus, 'new'),
+                 ('damaged', None, False, plus, 'stock'),
+                 ('Pi 3 Model B', None, True, 'Raspberry Pi 3 Model B Rev 1.2', 'new'),
+                 ('Pi 2 Model B', None, True, 'Raspberry Pi 2 Model B Rev 1.1', 'stock'),
+                 ('Pi 3 Model A Plus', None, True, 'Raspberry Pi 3 Model A Plus Rev 1.0', 'stock')]
+        for name, marker, healthy, board, expected in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / 'gr1-ui').mkdir()
@@ -56,7 +60,7 @@ class UsbChecks(unittest.TestCase):
                 drive.mkdir(parents=True)
                 if marker:
                     (drive / marker).touch()
-                (root / 'model').write_text('Raspberry Pi 3 Model B Plus Rev 1.3')
+                (root / 'model').write_bytes(board.encode() + b'\0')
                 (root / 'run-stock.sh').write_text('#!/bin/sh\necho stock\n')
                 new = root / 'gr1-ui/run-device.sh'
                 new.write_text('#!/bin/sh\necho new\n')

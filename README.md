@@ -69,10 +69,10 @@ application with demonstration data.
 
 ## Installation
 
-Requirements: a GR-1 with a Raspberry Pi 3 Model B Plus, a USB stick, and the
-official firmware 3.4.4 file from Tasty Chips. The installation website
-combines that file with Phoenix locally in the browser; the firmware is not
-uploaded.
+Requirements: a GR-1 with a Raspberry Pi 3 Model B Plus (a 3 Model B also
+works but is untested), a USB stick, and the official firmware 3.4.4 file from
+Tasty Chips. The installation website combines that file with Phoenix locally
+in the browser; the firmware is not uploaded.
 
 1. Back up your sounds. Update to [official firmware 3.4.4](https://www.tastychips.nl/gr-1-support/#Firmware)
    if needed, and keep the downloaded file.
@@ -119,7 +119,8 @@ The previous, interface-only version is prepared on the
 ## Compatibility
 
 Phoenix runs on GR-1 units with a Raspberry Pi 3 Model B Plus and official
-firmware 3.4.4. It uses the original data folders; patches, performances and
+firmware 3.4.4. A Raspberry Pi 3 Model B also starts Phoenix; it is untested
+and has less processing headroom. Other boards keep the original interface. It uses the original data folders; patches, performances and
 samples remain readable by the original interface. See the
 [known limits](RELEASE-NOTES.md#known-limits).
 

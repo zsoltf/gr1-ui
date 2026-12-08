@@ -87,8 +87,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh workflow run build.yml --ref main
-  # While Phoenix is a preview, the site root keeps the newest release (0.1.1)
-  # with a banner, and main is served under phoenix/. Drop --preview to promote it.
+  # While Phoenix is a preview, the site root keeps GR-1 UI 0.1.1 with a banner,
+  # main is served under phoenix/ and other releases under versions/. Drop
+  # --preview and --stable to promote it.
   pages:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
@@ -129,7 +130,7 @@ jobs:
         run: |
           python3 ${{ steps.source.outputs.directory }}/tools/assemble-pages.py \
             --site gr1-website --releases releases.json --downloads releases --output pages \
-            --preview phoenix
+            --preview phoenix --stable v0.1.1
       - name: Upload GitHub Pages website
         uses: actions/upload-pages-artifact@v4
         with:
