@@ -69,10 +69,11 @@ application with demonstration data.
 
 ## Installation
 
-Requirements: a GR-1 with a Raspberry Pi 3 Model B Plus (a 3 Model B also
-works but is untested), a USB stick, and the official firmware 3.4.4 file from
-Tasty Chips. The installation website combines that file with Phoenix locally
-in the browser; the firmware is not uploaded.
+Requirements: a GR-1 on official firmware 3.4.4 (tested on Raspberry Pi 3
+Model B Plus; Pi 3 Model B, Pi 4 Model B, Compute Module 3 / 3 Plus and Zero 2
+are also accepted, untested), a USB stick, and the official firmware 3.4.4 file
+from Tasty Chips. The installation website combines that file with Phoenix
+locally in the browser; the firmware is not uploaded.
 
 1. Back up your sounds. Update to [official firmware 3.4.4](https://www.tastychips.nl/gr-1-support/#Firmware)
    if needed, and keep the downloaded file.
@@ -90,8 +91,11 @@ for the controls, turning modules on, saving, and updating to other versions.
 
 If the original interface still starts, make sure the stick has no
 `gr1-use-original.txt` and repeat the update with Ethernet unplugged. If it
-still starts, this GR-1's board is not supported; please
-[report it](https://github.com/zsoltf/gr1-ui/issues).
+still starts, restart with a USB stick inserted: whenever Phoenix cannot start
+(including an unsupported board, a damaged file or a runtime error), the GR-1
+saves `gr1-phoenix-log.txt` to the stick and internal storage before starting
+the original interface. Please [report it](https://github.com/zsoltf/gr1-ui/issues)
+with that file.
 
 If no update prompt appears, choose **Shift + Perf → System → Firmware
 upgrade** in the original interface (**Firmware** there in Phoenix). With
@@ -118,9 +122,11 @@ The previous, interface-only version is prepared on the
 
 ## Compatibility
 
-Phoenix runs on GR-1 units with a Raspberry Pi 3 Model B Plus and official
-firmware 3.4.4. A Raspberry Pi 3 Model B also starts Phoenix; it is untested
-and has less processing headroom. Other boards keep the original interface. It uses the original data folders; patches, performances and
+Phoenix runs on GR-1 units with official firmware 3.4.4 and the boards 3.4.4
+supports: tested on Raspberry Pi 3 Model B Plus; Pi 3 Model B, Pi 4 Model B,
+Compute Module 3 / 3 Plus and Zero 2 are accepted and untested. Other boards
+log `gr1-phoenix-log.txt` and keep the original interface. It uses the original
+data folders; patches, performances and
 samples remain readable by the original interface. See the
 [known limits](RELEASE-NOTES.md#known-limits).
 

@@ -297,7 +297,7 @@ pub(super) fn draw_sheet(
 ) {
     let separator = lines.iter().position(|i| i.destructive);
     let height = 52 + lines.len() as i32 * 40 + if separator.is_some() { 8 } else { 0 };
-    let top = (row_y - 24).clamp(52, LIST_BOTTOM - 8 - height);
+    let top = (row_y - 24).clamp(52, (LIST_BOTTOM - 8 - height).max(52));
     let r = Rect(x, top, 332, height);
     p.round_rect(r, 4, OUTLINE);
     p.round_rect(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 3, RAISED);

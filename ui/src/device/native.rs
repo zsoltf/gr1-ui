@@ -148,6 +148,7 @@ pub struct Engine {
     macro_setters: [unsafe extern "C" fn(*mut u8, f32); 9],
     vu_clipped: *const i32,
     vu_soft_clipped: *const i32,
+    mcu_uart: Option<*const i32>,
     mod_values: unsafe extern "C" fn(*const u8, *mut f32),
     _single_caller: PhantomData<Rc<()>>,
     events: File,
@@ -296,7 +297,14 @@ impl Engine {
         .map(Library::from)
         .map_err(|e| e.to_string())?;
         let midi_bridge = unsafe { super::midi::prepare(&lib) }?;
-        let uart_ready = unsafe { super::uart::prepare(&lib) }?;
+        let uart_ready = unsafe { super::uart::prepare(&lib) }
+            .map_err(|error| {
+                eprintln!("[gr1-uart-ready] UART ready-byte gate unavailable: {error}")
+            })
+            .ok();
+        let mcu_uart = unsafe { lib.get::<*const i32>(b"mcu_uart\0") }
+            .ok()
+            .map(|symbol| *symbol);
         let panel_bridge = unsafe { super::panel::prepare(&lib) }?;
         let gui_writer = unsafe { super::gui_pipe::prepare(&lib) }?;
         let grain_reader = unsafe { super::grains::Reader::bind(&lib) }?;
@@ -409,6 +417,14 @@ impl Engine {
         let panel = unsafe { panel_bridge.install() }?;
         unsafe {
             (api.libgr_create)();
+            if let Some(uart) = mcu_uart {
+                let flushed = super::uart::flush_startup_input(uart.read_volatile(), true);
+                if flushed > 0 {
+                    eprintln!(
+                        "[gr1-uart-ready] flushed {flushed} stale UART RX bytes after init_mcu_proto"
+                    );
+                }
+            }
             (api.ipc_init)(ipc.as_ptr());
             (api.phui_init)();
         }
@@ -416,7 +432,13 @@ impl Engine {
         let blink = pipe("/tmp/blinkpipe")?;
         let panel_pipe = pipe("/tmp/phui_pipe")?;
         let gui_messages = unsafe { gui_writer.install(&events) }?;
-        unsafe { uart_ready.install() }?;
+        if let Some(uart_ready) = uart_ready {
+            if let Err(error) = unsafe { uart_ready.install() } {
+                eprintln!(
+                    "[gr1-uart-ready] UART ready-byte gate not installed ({error}); using native read"
+                );
+            }
+        }
         unsafe {
             (api.gr_init_synthesis)();
         }
@@ -442,6 +464,7 @@ impl Engine {
             macro_setters,
             vu_clipped,
             vu_soft_clipped,
+            mcu_uart,
             mod_values,
             _single_caller: PhantomData,
             events,
@@ -455,6 +478,12 @@ impl Engine {
     pub fn start(&mut self) -> Result<()> {
         trace_threads("before-native-start");
         unsafe {
+            if let Some(uart) = self.mcu_uart {
+                let flushed = super::uart::flush_startup_input(uart.read_volatile(), false);
+                if flushed > 0 {
+                    eprintln!("[gr1-uart-ready] flushed {flushed} pre-synthesis UART RX bytes");
+                }
+            }
             (self.api.libgr_start_synthesis)();
             (self.api.start_audio)();
             (self.api.gr_disable_preview)();

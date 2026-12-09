@@ -1274,7 +1274,11 @@ impl App {
         let Some((target, focus)) = self.motion_ui.actions.take() else {
             return false;
         };
-        match self.motion_action_choices(target)[focus].1 {
+        // The list can shrink while it is open (a binding cleared elsewhere).
+        let Some(choice) = self.motion_action_choices(target).get(focus).map(|c| c.1) else {
+            return true;
+        };
+        match choice {
             0 => {
                 self.motion_ui.learn = Some(target);
                 self.midi_input().learn(Some(target));

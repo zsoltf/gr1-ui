@@ -781,6 +781,30 @@ fn voice_pitch_and_keyboard_splits_edit_within_what_the_engine_accepts() {
 }
 
 #[test]
+fn a_negative_slider_range_from_patch_data_keeps_voice_pitch_editable() {
+    // Panic audit: Root plus a negative Range inverted the bounds that
+    // f32::clamp was given, so a slider move on a voice pitch panicked.
+    let mut p = Panel::new();
+    for (id, v) in [("root", 60.), ("range", -5.)] {
+        let i = p.app.setting_index(id);
+        p.app.set(i, v);
+    }
+    assert_eq!(p.app.get("range"), -5.);
+    let i = p.app.setting_index("voice1_pitch");
+    assert_eq!(p.app.target_range(LiveTarget::Setting(i)), (60., 60., 1.));
+    p.app.open_patch_page(patch_root::VOICES, None);
+    p.app.set_page_focus(Item::Setting(i));
+    p.events(&[(22, 200)]);
+    assert_eq!(p.app.get("voice1_pitch"), 60.);
+    // The shared clamp tolerates inverted and NaN bounds.
+    assert_eq!(within(5., 10., 0.), 5.);
+    assert_eq!(within(20., 10., 0.), 10.);
+    assert_eq!(within(0.5, f32::NAN, 1.), 0.5);
+    assert_eq!(within(2., 0., f32::NAN), 2.);
+    assert_eq!(within(f32::NAN, 0., 1.), 0.);
+}
+
+#[test]
 fn macro_route_depths_show_one_target_step_and_fit_the_routes_row() {
     // remaining-macro-0-route-2-kept: one Scan detent (0.01) read "+0.0".
     use crate::draw::Face;

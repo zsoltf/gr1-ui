@@ -35,6 +35,12 @@ struct Processor {
   float cv[8], effective[7], post_effective[gr1::kPostTargets];
   uint32_t post_frame;
   bool motion_running;
+  bool has_cached_cfg;
+  Params cached_cfg;
+  uint16_t rings_routes[kMotionRouteCapacity], post_routes[kMotionRouteCapacity];
+  unsigned rings_count, post_count;
+  bool rings_routed_cv, post_routed_cv, env_rings_routed, env_post_routed;
+  float post_base[gr1::kPostTargets];
   gr1::PostFx post;
 };
 #define API extern "C" __attribute__((visibility("default")))
@@ -77,22 +83,49 @@ static void EnvelopeSample(Processor* p,const Params* cfg,float* output,const fl
 static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
                           const float *input, float *output,const float* final_gains=nullptr) {
   auto *p = static_cast<Processor *>(context);
-  if (!p || !cfg || !input || !output || frames > 2048 || cfg->model > 2 ||
-      (cfg->voices != 1 && cfg->voices != 2 && cfg->voices != 4))
+  if (!p || !cfg || !input || !output || frames > 2048)
     return 0;
-  const float values[] = {cfg->mix,        cfg->note,    cfg->structure,
-                          cfg->brightness, cfg->damping, cfg->position, cfg->width};
-  for (float value : values)
-    if (!std::isfinite(value))
+  const bool same_cfg = p->has_cached_cfg && std::memcmp(&p->cached_cfg, cfg, sizeof(Params)) == 0;
+  if (!same_cfg) {
+    if (cfg->model > 2 || (cfg->voices != 1 && cfg->voices != 2 && cfg->voices != 4))
       return 0;
-  if(cfg->motion.settings.enabled>3 || cfg->motion.trigger_mask>7 || cfg->motion.excite_masks[0]>7 || cfg->motion.excite_masks[1]>7) return 0;
-  const float source_values[]={cfg->motion.settings.tides_hz,cfg->motion.settings.slope,
-    cfg->motion.settings.shape,cfg->motion.settings.smoothness,cfg->motion.settings.shift,
-    cfg->motion.settings.marbles_hz,cfg->motion.settings.bias,cfg->motion.settings.spread,
-    cfg->motion.settings.steps,cfg->motion.settings.deja_vu,cfg->motion.settings.jitter};
-  for(float value:source_values) if(!std::isfinite(value)) return 0;
-  for(auto route:cfg->motion.routes) if(!std::isfinite(route.amount)) return 0;
-  if (!gr1::PostFx::Valid(cfg->post) || !EnvelopeFollower::Valid(cfg->motion.envelope)) return 0;
+    const float values[] = {cfg->mix,        cfg->note,    cfg->structure,
+                            cfg->brightness, cfg->damping, cfg->position, cfg->width};
+    for (float value : values)
+      if (!std::isfinite(value))
+        return 0;
+    if(cfg->motion.settings.enabled>3 || cfg->motion.trigger_mask>7 || cfg->motion.excite_masks[0]>7 || cfg->motion.excite_masks[1]>7) return 0;
+    const float source_values[]={cfg->motion.settings.tides_hz,cfg->motion.settings.slope,
+      cfg->motion.settings.shape,cfg->motion.settings.smoothness,cfg->motion.settings.shift,
+      cfg->motion.settings.marbles_hz,cfg->motion.settings.bias,cfg->motion.settings.spread,
+      cfg->motion.settings.steps,cfg->motion.settings.deja_vu,cfg->motion.settings.jitter};
+    for(float value:source_values) if(!std::isfinite(value)) return 0;
+    for(const auto& route:cfg->motion.routes) if(!std::isfinite(route.amount)) return 0;
+    if (!gr1::PostFx::Valid(cfg->post) || !EnvelopeFollower::Valid(cfg->motion.envelope)) return 0;
+    // Classify only when controls change, preserving saved arithmetic order.
+    p->rings_count = 0;
+    p->post_count = 0;
+    p->rings_routed_cv = false;
+    p->post_routed_cv = false;
+    for (unsigned index=0;index<kMotionRouteCapacity;++index) {
+      const auto& route=cfg->motion.routes[index];
+      if (route.source < 8 && route.target < 7) {
+        p->rings_routes[p->rings_count++]=index;
+        p->rings_routed_cv |= route.amount != 0.f;
+      }
+      if (route.source < 8 && route.target >= 7 && route.target < 7 + gr1::kPostTargets && route.amount != 0.f) {
+        p->post_routes[p->post_count++]=index;
+        p->post_routed_cv = true;
+      }
+    }
+    p->env_rings_routed = false;
+    p->env_post_routed = false;
+    for (unsigned t = 0; t < 7; ++t) p->env_rings_routed |= cfg->motion.envelope.depths[t] != 0.f;
+    for (unsigned t = 7; t < 40; ++t) p->env_post_routed |= cfg->motion.envelope.depths[t] != 0.f;
+    for (unsigned t = 0; t < gr1::kPostTargets; ++t) p->post_base[t] = gr1::PostControl(cfg->post, t);
+    p->cached_cfg = *cfg;
+    p->has_cached_cfg = true;
+  }
   // An empty callback cannot advance sources or start/reset a transport.
   if (frames == 0) return 1;
   const bool envelope=cfg->motion.envelope.enabled!=0;
@@ -104,27 +137,18 @@ static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
     if(p->graph.active) for(const auto& n:p->graph.active->nodes) if(n.wanted && n.config.id==id) {fixed_node_status=3;break;}
   }
   if(p->graph.active && !p->graph.active->enabled) p->graph.active->settling=0;
-  bool post_routed = false, rings_routed = false;
-  uint16_t rings_routes[kMotionRouteCapacity],post_routes[kMotionRouteCapacity];
-  unsigned rings_count=0,post_count=0;
-  // Classify once per host callback, preserving saved arithmetic order. The
-  // sample/control loops visit only their own routes, not the entire capacity.
-  for (unsigned index=0;index<kMotionRouteCapacity;++index) {
-    const auto& route=cfg->motion.routes[index];
-    if (route.source < 8 && route.target < 7) {
-      rings_routes[rings_count++]=index;
-      rings_routed |= route.amount != 0.f;
-    }
-    if (route.source < 8 && route.target >= 7 && route.target < 7 + gr1::kPostTargets && route.amount != 0.f) {
-      post_routes[post_count++]=index;
-      post_routed = true;
-    }
-  }
-  const bool legacy_post_live=post_routed || cfg->motion.excite_masks[0] || cfg->motion.excite_masks[1];
-  if(envelope) for(unsigned t=7;t<40;++t) post_routed|=cfg->motion.envelope.depths[t]!=0;
-  const bool post_live = envelope || post_routed || cfg->motion.excite_masks[0] || cfg->motion.excite_masks[1];
-  float post_base[gr1::kPostTargets];
-  for (unsigned t = 0; t < gr1::kPostTargets; ++t) post_base[t] = gr1::PostControl(cfg->post, t);
+  const bool rings_routed = p->rings_routed_cv;
+  const bool env_rings = envelope && p->env_rings_routed;
+  const bool env_post = envelope && p->env_post_routed;
+  const bool legacy_post_live = p->post_routed_cv || cfg->motion.excite_masks[0] || cfg->motion.excite_masks[1];
+  const bool post_routed = p->post_routed_cv || env_post;
+  // Keep PostFx block-processed whenever it needs no per-sample CV/gate/envelope
+  // modulation and Envelope does not feed final Output (tap==1) back into Rings.
+  const bool env_needs_inline_post = envelope && (final_gains != nullptr ||
+      (cfg->motion.envelope.tap == 1 && env_rings));
+  const bool post_live = post_routed || cfg->motion.excite_masks[0] || cfg->motion.excite_masks[1] || env_needs_inline_post;
+  const bool env_post_block_tap = envelope && !post_live && cfg->motion.envelope.tap == 1;
+  const float* post_base = p->post_base;
   if (!post_routed) {
     p->post.Configure(cfg->post);
     std::copy(post_base, post_base + gr1::kPostTargets, p->post_effective);
@@ -135,10 +159,10 @@ static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
   const bool legacy_source_path=graph_live || cfg->enabled || p->fade!=0 || legacy_post_live;
   const bool motion = legacy_source_path && cfg->motion.settings.enabled != 0;
   const bool rings_running = cfg->enabled || p->fade != 0;
-  const bool rings_modulated = (motion && rings_routed) || (envelope && std::any_of(cfg->motion.envelope.depths,cfg->motion.envelope.depths+7,[](float x){return x!=0;}));
+  const bool rings_modulated = (motion && rings_routed) || env_rings;
   if (!rings_running || !rings_modulated)
     std::copy(base,base+7,p->effective);
-  if (!graph_live && !cfg->enabled && p->fade == 0 && !post_live) {
+  if (!graph_live && !cfg->enabled && p->fade == 0 && !post_live && !envelope) {
     p->running = false;
     p->motion_running = false;
     p->post_frame += frames;
@@ -176,6 +200,11 @@ static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
   p->motion_running = legacy_source_path;
   if(motion) p->motion.Configure(cfg->motion.settings);
   else std::fill(p->cv,p->cv+8,0.f);
+  const bool note_clamped = cfg->note < 24.f || cfg->note > 96.f;
+  const unsigned rings_count = p->rings_count;
+  const unsigned post_count = p->post_count;
+  const uint16_t* rings_routes = p->rings_routes;
+  const uint16_t* post_routes = p->post_routes;
   const float step = 1.f / (44100 * .005f);
   for (uint32_t i = 0; i < frames; ++i) {
     uint32_t rising=0;
@@ -183,19 +212,19 @@ static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
       p->motion.Next(p->cv);
       const uint32_t gates = p->motion.gates();
       rising=gates & ~p->previous_gates;
-      p->path.Trigger(rising);
+      if (rising) p->path.Trigger(rising);
       p->previous_gates = gates;
     }
     const uint32_t control_frame=motion?p->motion_frame:p->post_frame;
     // Retain source time; follower-only consumers use the existing post clock.
-    if(motion || envelope) {
+    if(rings_modulated || ((motion || envelope) && note_clamped)) {
       if(rings_running && (control_frame%8==0 || (rings_starting && i==0))) {
         std::copy(base,base+7,p->effective);
         for(unsigned r=0;r<rings_count;++r) {
           const auto& route=cfg->motion.routes[rings_routes[r]];
           p->effective[route.target]+=p->cv[route.source]*route.amount;
         }
-        if(envelope) for(unsigned t=0;t<7;++t) if(cfg->motion.envelope.depths[t]!=0) p->effective[t]+=p->envelope.value*cfg->motion.envelope.depths[t];
+        if(env_rings) for(unsigned t=0;t<7;++t) if(cfg->motion.envelope.depths[t]!=0) p->effective[t]+=p->envelope.value*cfg->motion.envelope.depths[t];
         for(int target=0;target<7;++target)
           p->effective[target]=gr1_motion::clamp(p->effective[target],target==0?24.f:0.f,target==0?96.f:100.f);
         rings::Patch mod_patch={p->effective[1]*.01f,p->effective[2]*.01f,p->effective[3]*.01f,p->effective[4]*.01f};
@@ -217,7 +246,7 @@ static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
         offsets[t] += p->cv[route.source] * route.amount;
         touched |= uint64_t(1) << t;
       }
-      if(envelope) for(unsigned t=0;t<gr1::kPostTargets;++t) if(cfg->motion.envelope.depths[t+7]!=0) {
+      if(env_post) for(unsigned t=0;t<gr1::kPostTargets;++t) if(cfg->motion.envelope.depths[t+7]!=0) {
         offsets[t]+=p->envelope.value*cfg->motion.envelope.depths[t+7];touched|=uint64_t(1)<<t;
       }
       for (unsigned t = 0; t < gr1::kPostTargets; ++t) if ((touched & (uint64_t(1) << t)) && offsets[t] != 0.f) {
@@ -259,7 +288,7 @@ static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
       p->post.Process(pair, 1, p->previous_gates, cfg->motion.excite_masks);
       output[i * 2] = pair[0] * 32768.f; output[i * 2 + 1] = pair[1] * 32768.f;
     }
-    if(envelope) {
+    if(envelope && !env_post_block_tap) {
       auto raw=p->path.raw();raw.l*=p->fade;raw.r*=p->fade;
       EnvelopeSample(p,cfg,output+i*2,final_gains,i,in.l,in.r,envelope_mix,raw,fixed_node_status);
     }
@@ -271,10 +300,17 @@ static int ProcessCore(void *context, const Params *cfg, uint32_t frames,
   if (!cfg->enabled && p->fade == 0) {
     p->running = false;
   }
-  if (!graph_live && !post_live && p->post.active()) {
-    for (uint32_t i=0; i<frames*2; ++i) output[i] /= 32768.f;
-    p->post.Process(output, frames);
-    for (uint32_t i=0; i<frames*2; ++i) output[i] *= 32768.f;
+  if (!graph_live && !post_live) {
+    if (p->post.active()) {
+      for (uint32_t i=0; i<frames*2; ++i) output[i] /= 32768.f;
+      p->post.Process(output, frames);
+      if (env_post_block_tap) {
+        for (uint32_t i=0; i<frames; ++i) p->envelope.Next(output[i*2], output[i*2+1], 1);
+      }
+      for (uint32_t i=0; i<frames*2; ++i) output[i] *= 32768.f;
+    } else if (env_post_block_tap) {
+      for (uint32_t i=0; i<frames; ++i) p->envelope.Next(output[i*2] / 32768.f, output[i*2+1] / 32768.f, 1);
+    }
   }
   return 1;
 }

@@ -776,6 +776,14 @@ fn lfo_trace_keeps_one_bucket_per_column_and_merges_on_a_longer_window() {
 
 /// A stock-format performance folder: performance.grm and 32 preset folders,
 /// each with one patch and its (empty) sample file.
+/// A performance that must load as stored, with nothing replaced.
+fn read_clean(path: &std::path::Path) -> (Performance, Vec<Document>) {
+    let loaded = super::read_performance(path);
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    assert!(loaded.samples.iter().all(Option::is_some));
+    (loaded.performance, loaded.docs)
+}
+
 fn performance_fixture(folder: &std::path::Path, name: &str) {
     let mut perf = Performance::default();
     perf.document.put("name", name);
@@ -790,6 +798,386 @@ fn performance_fixture(folder: &std::path::Path, name: &str) {
         fs::write(preset.join("empty.wav"), b"").unwrap();
         patch.save(&preset.join("empty.grp"), "gr-1 patch").unwrap();
     }
+}
+
+/// Every file under `root` with its bytes, to show a load rewrote nothing.
+fn snapshot(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = vec![];
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push((path.clone(), fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Replace `key`'s line in an INI file, or add it at the end.
+fn set_line(path: &std::path::Path, key: &str, value: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    let mut lines: Vec<_> = text
+        .lines()
+        .filter(|l| !l.starts_with(&format!("{key} =")))
+        .map(String::from)
+        .collect();
+    lines.push(format!("{key} = {value}"));
+    fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+fn append(path: &std::path::Path, bytes: &[u8]) {
+    let mut all = fs::read(path).unwrap();
+    all.extend_from_slice(bytes);
+    fs::write(path, all).unwrap();
+}
+
+fn write_performance(folder: &std::path::Path, change: impl FnOnce(&mut Performance)) {
+    let mut perf = Performance::default();
+    change(&mut perf);
+    // Document::save writes without Phoenix's write-time validation.
+    perf.document()
+        .save(&folder.join("performance.grm"), "performance")
+        .unwrap();
+}
+
+/// The data conditions the startup robustness audit found stopping Phoenix
+/// at startup while stock 3.4.4 loads them. Each, applied
+/// alone, loads as stock does: a valid performance, 32 installable patches,
+/// a notice naming the replacement, and nothing on disk rewritten.
+#[test]
+fn data_stock_tolerates_loads_with_a_notice_and_nothing_rewritten() {
+    use std::path::Path;
+    let grp = |d: &Path| d.join("003/empty.grp");
+    let cases: Vec<(&str, Box<dyn Fn(&Path)>, &str)> = vec![
+        (
+            "performance.grm missing",
+            Box::new(|d| fs::remove_file(d.join("performance.grm")).unwrap()),
+            "performance.grm missing; default performance",
+        ),
+        (
+            "performance.grm empty after power loss",
+            Box::new(|d| fs::write(d.join("performance.grm"), b"").unwrap()),
+            "performance.grm is empty; default performance",
+        ),
+        (
+            "part volume 1.5",
+            Box::new(|d| write_performance(d, |p| p.multis[1].part_volumes[2] = 1.5)),
+            "Multi 2 part 3: volume 1.5 set to 1",
+        ),
+        (
+            "current_multi_preset 7",
+            Box::new(|d| write_performance(d, |p| p.current = 7)),
+            "Multi 8 does not exist; multi 1",
+        ),
+        (
+            "one preset in two parts",
+            Box::new(|d| {
+                write_performance(d, |p| {
+                    p.multis[0].patchnums = [0, 0, 2, 3];
+                    p.multis[0].partenables = [1, 1, 0, 0];
+                })
+            }),
+            "Multi 1 part 2: preset 1 is in another part; part off",
+        ),
+        (
+            "unreadable shared Resonator",
+            Box::new(|d| {
+                write_performance(d, |p| p.document.put(crate::resonator::SHARED_KEY, "{"))
+            }),
+            "Modules and routing unreadable; defaults",
+        ),
+        (
+            "unreadable setting in performance.grm",
+            Box::new(|d| set_line(&d.join("performance.grm"), "midi_channel1", "abc")),
+            "Performance setting midi_channel1 = \"abc\"; default 1",
+        ),
+        (
+            "no patch file, as after power loss in save_patch",
+            Box::new(move |d| fs::remove_file(grp(d)).unwrap()),
+            "Preset 4: no patch file; default patch; sample empty.wav used",
+        ),
+        (
+            "empty patch file, as after power loss",
+            Box::new(move |d| fs::write(grp(d), b"").unwrap()),
+            "Preset 4: empty.grp is empty; default patch; sample empty.wav used",
+        ),
+        (
+            "two patch files",
+            Box::new(move |d| {
+                fs::copy(grp(d), d.join("003/a.grp")).unwrap();
+            }),
+            "Preset 4: 2 patch files; a.grp used",
+        ),
+        (
+            "stored sample renamed",
+            Box::new(|d| fs::rename(d.join("003/empty.wav"), d.join("003/Take.WAV")).unwrap()),
+            "Preset 4: empty.wav is missing; Take.WAV used",
+        ),
+        (
+            "no WAV in the preset",
+            Box::new(|d| fs::remove_file(d.join("003/empty.wav")).unwrap()),
+            "Preset 4: empty.wav is missing; silent",
+        ),
+        (
+            "patch without a sample key",
+            Box::new(move |d| {
+                let text = fs::read_to_string(grp(d)).unwrap();
+                let kept: Vec<_> = text
+                    .lines()
+                    .filter(|l| !l.starts_with("sample ="))
+                    .collect();
+                fs::write(grp(d), kept.join("\n")).unwrap();
+            }),
+            "Preset 4: Patch has no sample reference; sample empty.wav used",
+        ),
+        (
+            "empty sample value",
+            Box::new(move |d| set_line(&grp(d), "sample", "")),
+            "Preset 4: sample empty.wav used",
+        ),
+        (
+            "stored sample replaced by FLAC",
+            Box::new(|d| fs::rename(d.join("003/empty.wav"), d.join("003/pad.FLAC")).unwrap()),
+            "Preset 4: empty.wav is missing; pad.FLAC used",
+        ),
+        (
+            "all parts disabled in multi",
+            Box::new(|d| write_performance(d, |p| p.multis[0].partenables = [0, 0, 0, 0])),
+            "Multi 1: no parts on; part 1 on",
+        ),
+        (
+            "focused part disabled in multi",
+            Box::new(|d| {
+                write_performance(d, |p| {
+                    p.multis[0].partenables = [0, 1, 0, 0];
+                    p.multis[0].stencilnr_in_focus = 0;
+                })
+            }),
+            "Multi 1: focused part 2",
+        ),
+        (
+            "non-numeric patch value",
+            Box::new(move |d| set_line(&grp(d), "attack_time", "abc")),
+            "Preset 4: attack_time: Invalid number \"abc\"; default 0",
+        ),
+        (
+            "nan patch value",
+            Box::new(move |d| set_line(&grp(d), "attack_time", "nan")),
+            "Preset 4: attack_time: Invalid number \"nan\"; default 0",
+        ),
+        (
+            "scale without 12 notes",
+            Box::new(move |d| set_line(&grp(d), "western_scale", "0 1 2 3 4 5 6 7 8 9 10")),
+            "Preset 4: Scale must contain 12 notes (found 11); repaired",
+        ),
+        (
+            "aux_len beyond aux_buf",
+            Box::new(move |d| {
+                set_line(&grp(d), "aux_len", "5");
+                set_line(&grp(d), "aux_buf", "0 0");
+            }),
+            "Preset 4: Incomplete AUX recording (2 of 5); padded",
+        ),
+        (
+            "inverted or slightly overshot sample loop",
+            Box::new(move |d| {
+                set_line(&grp(d), "startpos", "80.0");
+                set_line(&grp(d), "endpos", "20.0");
+            }),
+            "Preset 4: sample loop repaired to 20..80",
+        ),
+        (
+            "out-of-range clock quant and modulation destination",
+            Box::new(move |d| {
+                set_line(&grp(d), "lfo1_quant", "0");
+                set_line(&grp(d), "lfo1dest", "99");
+            }),
+            "Preset 4: lfo1_quant = 0; set to 1",
+        ),
+        (
+            "duplicate key",
+            Box::new(move |d| append(&grp(d), b"attack_time = 1\n")),
+            "; default patch",
+        ),
+        (
+            "line without =",
+            Box::new(move |d| append(&grp(d), b"garbage\n")),
+            "; default patch",
+        ),
+        (
+            "non-UTF-8 byte",
+            Box::new(move |d| {
+                let text = fs::read_to_string(grp(d)).unwrap();
+                let mut out: Vec<u8> = text
+                    .lines()
+                    .filter(|l| !l.starts_with("name ="))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .into_bytes();
+                out.extend_from_slice(b"\nname = caf\xe9\n");
+                fs::write(grp(d), out).unwrap();
+            }),
+            "Preset 4: invalid UTF-8 replaced",
+        ),
+        (
+            "performance.grm over 4 MiB",
+            Box::new(|d| fs::write(d.join("performance.grm"), vec![b' '; 5 << 20]).unwrap()),
+            "file too large; default performance",
+        ),
+        (
+            "ADSR slider mode 7, beyond the engine's three",
+            Box::new(|d| set_line(&d.join("performance.grm"), "adsr_slider_mode", "7")),
+            "Performance setting adsr_slider_mode = \"7\"; default",
+        ),
+        (
+            "grain clock sync 5, beyond the engine's five",
+            Box::new(move |d| set_line(&grp(d), "grain_clocksync", "5")),
+            "Preset 4: Invalid grain clock sync value 5; default False",
+        ),
+        (
+            "patch file over 4 MiB",
+            Box::new(move |d| append(&grp(d), &vec![b'#'; 5 << 20])),
+            "file too large; default patch",
+        ),
+    ];
+    for (condition, mutate, expected) in cases {
+        let folder = temp("stock-tolerated");
+        performance_fixture(&folder, "Audit");
+        mutate(&folder);
+        let before = snapshot(&folder);
+        let loaded = super::read_performance(&folder);
+        assert!(
+            loaded.notices.iter().any(|n| n.contains(expected)),
+            "{condition}: {:?}",
+            loaded.notices
+        );
+        assert_eq!(snapshot(&folder), before, "{condition}: rewrote a file");
+        loaded
+            .performance
+            .validate()
+            .unwrap_or_else(|e| panic!("{condition}: {e}"));
+        assert_eq!(loaded.docs.len(), 32, "{condition}");
+        assert_eq!(loaded.samples.len(), 32, "{condition}");
+        for (i, doc) in loaded.docs.iter().enumerate() {
+            doc.ipc()
+                .unwrap_or_else(|e| panic!("{condition}: preset {i}: {e}"));
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    // The sample each replacement loads.
+    let folder = temp("stock-tolerated-samples");
+    performance_fixture(&folder, "Audit");
+    fs::rename(folder.join("003/empty.wav"), folder.join("003/Take.WAV")).unwrap();
+    fs::remove_file(folder.join("004/empty.wav")).unwrap();
+    fs::remove_file(folder.join("005/empty.grp")).unwrap();
+    let loaded = super::read_performance(&folder);
+    assert_eq!(loaded.samples[3], Some(folder.join("003/Take.WAV")));
+    assert_eq!(loaded.docs[3].text("sample"), "Take.WAV");
+    assert_eq!(loaded.samples[4], None);
+    assert_eq!(loaded.docs[4].text("sample"), "empty.wav");
+    assert_eq!(loaded.samples[5], Some(folder.join("005/empty.wav")));
+    assert!(loaded.samples[6].is_some());
+    assert_eq!(loaded.notices.len(), 3, "{:?}", loaded.notices);
+    fs::remove_dir_all(folder).unwrap();
+
+    // Single-field quirks repair in place without wiping the rest of the patch,
+    // both during performance recall and in explicit single-file Load > Patch.
+    let folder = temp("stock-field-preservation");
+    performance_fixture(&folder, "Preserve");
+    let patch_path = folder.join("003/empty.grp");
+    set_line(&patch_path, "cutoff", "1234.5");
+    set_line(&patch_path, "grain_clocksync", "5");
+    set_line(&patch_path, "western_scale", "1 0 1 0 1");
+    set_line(&patch_path, "aux_len", "4");
+    set_line(&patch_path, "aux_buf", "0.25 -0.5");
+    fs::rename(folder.join("003/empty.wav"), folder.join("003/Drone.AIFF")).unwrap();
+    let loaded = super::read_performance(&folder);
+    let ipc = loaded.docs[3].ipc().unwrap();
+    assert_eq!(ipc.cutoff, 1234.5, "custom cutoff preserved");
+    assert_eq!(ipc.grain_clocksync, 0, "bad enum field defaulted");
+    assert_eq!(&ipc.western_scale[..5], &[1, 0, 1, 0, 1]);
+    assert_eq!(&ipc.western_scale[5..], &[1; 7]);
+    assert_eq!(&ipc.aux_buf[..4], &[0.25, -0.5, 0., 0.]);
+    assert_eq!(loaded.samples[3], Some(folder.join("003/Drone.AIFF")));
+    let (single_doc, single_sample, single_notice) = super::read_patch_file(&patch_path).unwrap();
+    assert_eq!(single_doc.ipc().unwrap().cutoff, 1234.5);
+    assert_eq!(single_sample, Some(folder.join("003/Drone.AIFF")));
+    assert!(single_notice
+        .as_deref()
+        .is_some_and(|n| n.contains("Drone.AIFF used")));
+    // A completely non-patch file selected in Load > Patch still reports an error.
+    let not_a_patch = folder.join("notes.grp");
+    fs::write(&not_a_patch, "[other]\nfoo = 1\n").unwrap();
+    assert!(super::read_patch_file(&not_a_patch).is_err());
+
+    // Multi repair always leaves at least one part enabled and focused on an enabled part.
+    write_performance(&folder, |p| {
+        p.multis[0].partenables = [0, 0, 0, 0];
+        p.multis[0].stencilnr_in_focus = 3;
+        p.multis[1].partenables = [0, 0, 1, 0];
+        p.multis[1].stencilnr_in_focus = 0;
+    });
+    let repaired = super::read_performance(&folder).performance;
+    assert_eq!(repaired.multis[0].partenables, [1, 0, 0, 0]);
+    assert_eq!(repaired.multis[0].stencilnr_in_focus, 0);
+    assert_eq!(repaired.multis[1].partenables, [0, 0, 1, 0]);
+    assert_eq!(repaired.multis[1].stencilnr_in_focus, 2);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// Stock's load_system_settings keeps its defaults when the file fails.
+#[test]
+fn unreadable_system_settings_load_defaults_with_a_notice() {
+    let root = temp("system-settings");
+    let path = root.join("system_settings.ini");
+    let (system, notices) = super::read_system(&path);
+    assert!(notices.is_empty(), "a missing file is a first start");
+    assert_eq!(system, Document::defaults("system"));
+    for (text, expected) in [
+        ("", "system_settings.ini is empty; defaults"),
+        ("[other]\nled_brightness = 5\n", "System settings: "),
+        (
+            "[system]\nled_brightness = 5\nled_brightness = 6\n",
+            "System settings: ",
+        ),
+        (
+            "[system]\nled_brightness = abc\n",
+            "System setting led_brightness = \"abc\"; default 100",
+        ),
+        (
+            "[system]\nmidi_channel2 = 40\n",
+            "System setting midi_channel2 = \"40\"; default 1",
+        ),
+        (
+            "[system]\ncurrent_performance = x\n",
+            "System setting current_performance",
+        ),
+    ] {
+        fs::write(&path, text).unwrap();
+        let (system, notices) = super::read_system(&path);
+        assert!(
+            notices.iter().any(|n| n.contains(expected)),
+            "{text:?}: {notices:?}"
+        );
+        assert!(system.number("current_performance").is_ok());
+        assert!(system.number("led_brightness").is_ok());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            text,
+            "nothing rewritten"
+        );
+    }
+    fs::write(&path, "[system]\nled_brightness = 40\nmidi_channel3 = 16\n").unwrap();
+    let (system, notices) = super::read_system(&path);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(system.text("led_brightness"), "40");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -840,11 +1228,51 @@ fn layout_prefers_user_perf_and_otherwise_detects_the_legacy_root() {
     let empty = temp("layout-empty");
     let layout = Layout::detect(&empty);
     assert_eq!(layout.kind, Kind::User);
-    let Err(error) = super::read_performance(&layout.slot(0)) else {
-        panic!("an empty root has no slot to read");
-    };
-    assert!(error.contains("user/perf/performance01"), "{error}");
+    // As stock: an empty root loads the default performance, named.
+    assert_eq!(layout.slot(0), empty.join("user/perf/performance01"));
+    let loaded = super::read_performance(&layout.slot(0));
+    assert_eq!(
+        loaded.notices[0],
+        "performance.grm missing; default performance"
+    );
+    assert!(loaded.samples.iter().all(Option::is_none));
     for root in [current, legacy, empty] {
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn slots_also_find_the_short_folders_stock_creates() {
+    // Stock 3.4.4 (gen_internal_performance_path) reads performanceNN, else
+    // performanceN, and creates a new slot as performanceN. A performance in
+    // such a folder must load at startup instead of stopping Phoenix.
+    use super::layout::{Kind, Layout};
+    let root = temp("layout-short");
+    let perf = root.join("user/perf");
+    performance_fixture(&perf.join("performance01"), "Padded one");
+    performance_fixture(&perf.join("performance8"), "Short eight");
+    performance_fixture(&perf.join("performance2"), "Short two");
+    performance_fixture(&perf.join("performance02"), "Padded two");
+    let layout = Layout::detect(&root);
+    assert_eq!(layout.slot(0), perf.join("performance01"));
+    assert_eq!(layout.slot(7), perf.join("performance8"));
+    // Stock reads the padded folder first when both exist.
+    assert_eq!(layout.slot(1), perf.join("performance02"));
+    // A slot with neither folder keeps the padded name for new saves.
+    assert_eq!(layout.slot(2), perf.join("performance03"));
+    assert_eq!(layout.slots()[7], perf.join("performance8"));
+    let (eight, docs) = read_clean(&layout.slot(7));
+    assert_eq!(eight.document.text("name"), "Short eight");
+    assert_eq!(docs.len(), 32);
+
+    let legacy = temp("layout-short-legacy");
+    performance_fixture(&legacy.join("performance1"), "Legacy short");
+    let layout = Layout::detect(&legacy);
+    assert_eq!(layout.kind, Kind::Legacy);
+    assert_eq!(layout.slot(0), legacy.join("performance1"));
+    let (one, _) = read_clean(&layout.slot(0));
+    assert_eq!(one.document.text("name"), "Legacy short");
+    for root in [root, legacy] {
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -859,7 +1287,7 @@ fn legacy_root_reads_saves_and_lists_in_place_without_user_perf() {
     assert_eq!(layout.kind, Kind::Legacy);
 
     // Startup's read of the selected slot.
-    let (perf, docs) = super::read_performance(&layout.slot(0)).unwrap();
+    let (perf, docs) = read_clean(&layout.slot(0));
     assert_eq!(perf.document.text("name"), "Stock one");
     assert_eq!(docs.len(), 32);
 
@@ -871,7 +1299,7 @@ fn legacy_root_reads_saves_and_lists_in_place_without_user_perf() {
     performance_fixture(&stage, "Saved two");
     super::replace_directory(&stage, &dest).unwrap();
     assert_eq!(dest, root.join("performance02"));
-    let (saved, _) = super::read_performance(&dest).unwrap();
+    let (saved, _) = read_clean(&dest);
     assert_eq!(saved.document.text("name"), "Saved two");
     // Replacing slot 1 keeps its previous folder beside it, hidden.
     let dest = layout.slot(0);
@@ -909,7 +1337,7 @@ fn legacy_root_reads_saves_and_lists_in_place_without_user_perf() {
         super::list_files(&layout.factory()).unwrap(),
         ["default2017/"]
     );
-    let (factory, _) = super::read_performance(&layout.factory().join("default2017")).unwrap();
+    let (factory, _) = read_clean(&layout.factory().join("default2017"));
     assert_eq!(factory.document.text("name"), "Factory");
     fs::remove_dir_all(root).unwrap();
 }
@@ -1054,7 +1482,7 @@ fn disk_roundtrip(
     let folder = root.join("performance01");
     performance_fixture(&folder, "Matrix fixture");
     fs::write(folder.join("owner-notes.txt"), "preserve").unwrap();
-    let (mut performance, mut patches) = super::read_performance(&folder).unwrap();
+    let (mut performance, mut patches) = read_clean(&folder);
     let original_take = take.map(|p| fs::read(p).unwrap());
     if let Some(take) = take {
         patches[0].put("sample", take.file_name().unwrap().to_str().unwrap());
@@ -1098,7 +1526,7 @@ fn disk_roundtrip(
     });
     drop(performance);
     drop(patches);
-    let (reopened, patches) = super::read_performance(&folder).unwrap();
+    let (reopened, patches) = read_clean(&folder);
     assert_eq!(patches.len(), 32);
     assert_eq!(
         fs::read_to_string(folder.join("owner-notes.txt")).unwrap(),
@@ -1175,7 +1603,7 @@ fn disk_roundtrip(
             "failure preserves project and previous backup bytes"
         );
         assert!(!root.join(".performance01.gr1-ui-stage").exists());
-        let (after, docs) = super::read_performance(&folder).unwrap();
+        let (after, docs) = read_clean(&folder);
         assert_eq!(after.document, reopened.document);
         assert_eq!(docs, patches);
         fs::rename(moved_take.unwrap(), take).unwrap();

@@ -56,9 +56,9 @@ impl App {
                     .unwrap_or_default();
                 let count = (0..32)
                     .filter(|i| {
-                        crate::device::storage::patch_file(&path.join(format!("{i:03}")))
-                            .and_then(|p| crate::device::storage::Document::read(&p, "gr-1 patch"))
-                            .is_ok_and(|doc| {
+                        crate::device::storage::first_patch_file(&path.join(format!("{i:03}")))
+                            .and_then(|p| crate::device::storage::Document::load_patch(&p))
+                            .is_ok_and(|(doc, _, _)| {
                                 let sample = doc.text("sample");
                                 !sample.is_empty() && !EMPTY_SAMPLES.contains(&sample)
                             })

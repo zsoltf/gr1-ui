@@ -301,6 +301,9 @@ impl Appearance {
     fn load_path(path: Option<PathBuf>) -> Self {
         let saved = path
             .as_ref()
+            // Saved preferences are a few bytes; a huge file put here over
+            // Samba could exhaust memory at every start, so it is ignored.
+            .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.len() <= 64 << 10))
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
         let theme = saved
@@ -374,6 +377,24 @@ mod tests {
         let empty = Appearance::load_path(Some(path));
         assert_eq!(empty.theme, Theme::Dark);
         assert_eq!(empty.brightness, 50);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_preferences_file_is_ignored_unread() {
+        // Panic audit: a huge file put in place over Samba was read whole.
+        let root = std::env::temp_dir().join(format!("gr1-appearance-big-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("appearance.json");
+        let mut bytes = br#"{"theme":"light","brightness":75}"#.to_vec();
+        bytes.resize(65 << 10, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        let loaded = Appearance::load_path(Some(path.clone()));
+        assert_eq!(loaded.theme, Theme::Dark);
+        assert_eq!(loaded.brightness, 50);
+        bytes.truncate(64 << 10);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(Appearance::load_path(Some(path)).theme, Theme::White);
         std::fs::remove_dir_all(root).unwrap();
     }
 

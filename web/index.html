@@ -65,13 +65,13 @@ footer{border-top:1px solid var(--line);color:var(--quiet);font-size:.88rem;padd
 </head><body><main>
 <header class="masthead">
 <h1><img src="images/phoenix-logo.png" width="360" height="410" alt="GR-1 Phoenix"></h1>
-<p class="eyebrow">Tasty Chips GR-1 · Version 0.2.1 preview</p>
+<p class="eyebrow">Tasty Chips GR-1 · Version 0.2.2 preview</p>
 </header>
 <div class="hero">
 <div>
 <p class="intro">An alternate firmware for the Tasty Chips GR&#8209;1 granular synthesizer. Phoenix turns the GR&#8209;1 into a patchable instrument: resonators, modulation sources and effects routed in series or parallel, performance macros, and resampling of the result.</p>
 <div class="cta"><a class="button" href="#install">Installation</a><a class="button secondary" href="https://github.com/zsoltf/gr1-ui"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:-3px;margin-right:.45rem"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a><a href="https://github.com/zsoltf/gr1-ui/blob/main/RELEASE-NOTES.md">Release notes</a></div>
-<p class="compat">For GR-1 units with a Raspberry Pi 3 Model B Plus or 3 Model B (untested) and official firmware 3.4.4.</p>
+<p class="compat">For GR-1 units on official firmware 3.4.4 (tested on Raspberry Pi 3 Model B Plus; Pi 3 Model B, Pi 4 Model B, Compute Module 3 / 3+ and Zero 2 supported, untested).</p>
 </div>
 <figure class="screen"><img src="images/phoenix.gif" width="800" height="480" alt="GR-1 Phoenix on the instrument: four parts playing on Main, its module bar, macros and their mapping, the Modules pages, routing previews and Resonate in seven skins"><figcaption>Recorded on the instrument.</figcaption></figure>
 </div>
@@ -124,7 +124,7 @@ footer{border-top:1px solid var(--line);color:var(--quiet);font-size:.88rem;padd
 <li>Unplug Ethernet from the GR-1, insert the stick and restart it. Press <strong>Select</strong> as soon as the update prompt appears. With Ethernet connected, the original updater installs the official firmware from the internet instead.</li>
 <li>Let the update finish. Remove the stick and restart to use Phoenix.</li></ol>
 <p class="note">If no update prompt appears, choose <strong>Shift + Perf &rarr; System &rarr; Firmware upgrade</strong> in the original interface (<strong>Firmware</strong> there in Phoenix). Reconnect Ethernet after the update. Keep the GR-1 powered on while it updates.</p>
-<p class="note">If the original interface still starts, make sure the stick has no <strong>gr1-use-original.txt</strong> and repeat the update with Ethernet unplugged. If it still starts, this GR-1's board is not supported; please <a href="https://github.com/zsoltf/gr1-ui/issues">report it</a>.</p>
+<p class="note">If the original interface still starts, make sure the stick has no <strong>gr1-use-original.txt</strong> and repeat the update with Ethernet unplugged. If it still starts, restart with a USB stick inserted: whenever Phoenix cannot start (including an unsupported board, a damaged file or a runtime error), the GR-1 saves <strong>gr1-phoenix-log.txt</strong> to the stick and internal storage before starting the original interface. Please <a href="https://github.com/zsoltf/gr1-ui/issues">report it</a> with that file.</p>
 </div>
 </div>
 </section>

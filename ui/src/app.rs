@@ -1039,7 +1039,7 @@ impl App {
                 // refuses notes outside it ("Voice slider range is 60 to 72").
                 if id.starts_with("voice") && id.ends_with("_pitch") {
                     let root = self.get("root");
-                    return (root, root + self.get("range"), 1.);
+                    return (root, root + self.get("range").max(0.), 1.);
                 }
                 match self.catalog[i].kind {
                     Kind::Number { min, max, step, .. } => (min, max, step),
@@ -1090,7 +1090,7 @@ impl App {
         let value = if value == edit.original {
             value
         } else {
-            value.clamp(min, max)
+            within(value, min, max)
         };
         if matches!(edit.target, LiveTarget::Setting(i) if self.catalog[i].id == "sample_size") {
             self.live.as_mut().unwrap().draft = Some(value);
@@ -2317,6 +2317,99 @@ fn show_startup(
     Ok(())
 }
 
+/// Clamp to bounds that come from patch or engine data: unlike `f32::clamp`,
+/// it never panics; inverted bounds are swapped and a NaN bound is ignored.
+pub(crate) fn within(value: f32, lo: f32, hi: f32) -> f32 {
+    let (lo, hi) = if lo > hi { (hi, lo) } else { (lo, hi) };
+    value.max(lo).min(hi)
+}
+
+/// The SDL window and renderer.
+struct Screen {
+    sdl: sdl2::Sdl,
+    video: sdl2::VideoSubsystem,
+    canvas: sdl2::render::Canvas<sdl2::video::Window>,
+}
+
+fn open_screen(device: bool) -> Result<Screen, String> {
+    sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
+    sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
+    let sdl = sdl2::init()?;
+    let video = sdl.video()?;
+    let mut window_builder = video.window(
+        if device {
+            "GR-1 Phoenix 0.2"
+        } else {
+            "GR-1 Phoenix 0.2 - simulated engine"
+        },
+        if device { 800 } else { 1000 },
+        if device { 480 } else { 600 },
+    );
+    if device {
+        window_builder.fullscreen();
+    } else {
+        window_builder.position_centered().resizable();
+    }
+    let window = window_builder.build().map_err(|e| e.to_string())?;
+    let mut canvas = window.into_canvas().build().map_err(|e| e.to_string())?;
+    eprintln!("GR-1 renderer: {}", canvas.info().name);
+    if device {
+        sdl.mouse().show_cursor(false);
+    }
+    canvas
+        .set_logical_size(800, 480)
+        .map_err(|e| e.to_string())?;
+    Ok(Screen { sdl, video, canvas })
+}
+
+/// What a device start that cannot continue shows before Phoenix exits and
+/// the launcher starts the original interface.
+fn draw_failure(p: &mut Painter, error: &str) {
+    p.begin_frame(false);
+    p.clear();
+    p.text_in(Face::Bold, 40, 48, 22, "GR-1 Phoenix could not start", INK);
+    let mut y = 100;
+    for line in components::wrap(p, error, 720).into_iter().take(11) {
+        p.text_in(Face::Condensed, 40, y, 16, &line, INK);
+        y += 24;
+    }
+    p.text(40, 392, 14, "The original interface starts next.", INK2);
+    p.text(
+        40,
+        416,
+        14,
+        "This message is saved in gr1-phoenix-log.txt on internal storage and USB sticks.",
+        INK2,
+    );
+}
+
+/// Shows `error` for 10 s, logging any display failure, and returns it.
+fn show_failure(
+    canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
+    painter: &mut Painter,
+    error: String,
+) -> String {
+    draw_failure(painter, &error);
+    let creator = canvas.texture_creator();
+    let shown = creator
+        .create_texture_streaming(PixelFormatEnum::RGBA32, 800, 480)
+        .map_err(|e| e.to_string())
+        .and_then(|mut texture| {
+            texture
+                .update(None, &painter.pixels, 800 * 4)
+                .map_err(|e| e.to_string())?;
+            canvas.clear();
+            canvas.copy(&texture, None, None)?;
+            canvas.present();
+            Ok(())
+        });
+    match shown {
+        Ok(()) => std::thread::sleep(Duration::from_secs(10)),
+        Err(e) => eprintln!("GR-1 Phoenix: failure screen: {e}"),
+    }
+    error
+}
+
 pub fn run() -> Result<(), String> {
     let args = std::env::args().collect::<Vec<_>>();
     if let Some(i) = args.iter().position(|a| a == "--menu-study") {
@@ -2349,11 +2442,24 @@ pub fn run() -> Result<(), String> {
     if macro_preview && args.iter().any(|a| a == "--device") {
         return Err("Macro preview is desktop-only".into());
     }
-    let prepared_painter = if args.iter().any(|a| a == "--device")
+    let device_run = args.iter().any(|a| a == "--device")
         && !args
             .iter()
-            .any(|a| matches!(a.as_str(), "--check-device" | "--check-files"))
-    {
+            .any(|a| matches!(a.as_str(), "--check-device" | "--check-files"));
+    // A device run shows the logo immediately, before font/geometry preparation
+    // or reading the instrument's data, and shows a failure on screen before
+    // the launcher starts stock.
+    let mut early_screen = if device_run {
+        let mut screen = open_screen(true)?;
+        let creator = screen.canvas.texture_creator();
+        if let Err(e) = show_startup(&mut screen.canvas, &creator) {
+            eprintln!("GR-1 Phoenix: startup screen: {e}");
+        }
+        Some((screen, Instant::now()))
+    } else {
+        None
+    };
+    let mut prepared_painter = if device_run {
         let mut painter = Painter::new()?;
         let start = Instant::now();
         App::prepare_rack_geometry(&mut painter);
@@ -2366,7 +2472,15 @@ pub fn run() -> Result<(), String> {
         None
     };
     let mut app = App::new();
-    app.device = device_ui::command_line(&args)?;
+    app.device = match device_ui::command_line(&args) {
+        Ok(device) => device,
+        Err(e) => {
+            return Err(match (&mut early_screen, &mut prepared_painter) {
+                (Some((screen, _)), Some(painter)) => show_failure(&mut screen.canvas, painter, e),
+                _ => e,
+            })
+        }
+    };
     app.capture_init();
     app.panel_mode = app.device.is_some() || args.iter().any(|a| a == "--panel-preview");
     let appearance_file = app.device.as_ref().map(|d| d.layout.appearance());
@@ -2768,45 +2882,23 @@ pub fn run() -> Result<(), String> {
         println!("Rendered native UI states to {}", directory.display());
         return Ok(());
     }
-    sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
-    sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
-    let sdl = sdl2::init()?;
-    let video = sdl.video()?;
-    let mut window_builder = video.window(
-        if app.device.is_some() {
-            "GR-1 Phoenix 0.2"
-        } else {
-            "GR-1 Phoenix 0.2 - simulated engine"
+    // The logo stays on screen for at least 1.5 s, while the data loads and
+    // the engine starts, until the first interface frame replaces it.
+    let (
+        Screen {
+            sdl,
+            video,
+            mut canvas,
         },
-        if app.device.is_some() { 800 } else { 1000 },
-        if app.device.is_some() { 480 } else { 600 },
-    );
-    if app.device.is_some() {
-        window_builder.fullscreen();
-    } else {
-        window_builder.position_centered().resizable();
-    }
-    let window = window_builder.build().map_err(|e| e.to_string())?;
-    let mut canvas = window.into_canvas().build().map_err(|e| e.to_string())?;
-    eprintln!("GR-1 renderer: {}", canvas.info().name);
-    if app.device.is_some() {
-        sdl.mouse().show_cursor(false);
-    }
-    canvas
-        .set_logical_size(800, 480)
-        .map_err(|e| e.to_string())?;
+        startup_shown,
+    ) = match early_screen {
+        Some((screen, shown)) => (screen, Some(shown)),
+        None => (open_screen(app.device.is_some())?, None),
+    };
     let creator = canvas.texture_creator();
     let mut texture = creator
         .create_texture_streaming(PixelFormatEnum::RGBA32, 800, 480)
         .map_err(|e| e.to_string())?;
-    // The logo stays on screen for at least 1.5 s, while the engine starts,
-    // until the first interface frame replaces it.
-    let startup_shown = app.device.is_some().then(|| {
-        if let Err(e) = show_startup(&mut canvas, &creator) {
-            eprintln!("GR-1 Phoenix: startup screen: {e}");
-        }
-        Instant::now()
-    });
     let mut upload_scratch = Vec::new();
     let mut events = sdl.event_pump()?;
     video.text_input().start();
@@ -2821,14 +2913,23 @@ pub fn run() -> Result<(), String> {
         );
     }
     if let Some(d) = &mut app.device {
-        d.start()?;
+        if let Err(e) = d.start() {
+            app.device = None; // Mutes the engine while the failure shows.
+            return Err(show_failure(&mut canvas, &mut painter, e));
+        }
         app.sync_device_view();
         app.offer_update_at_startup();
     }
-    app.nes_init(&sdl, &args)?;
+    if let Err(e) = app.nes_init(&sdl, &args) {
+        if app.device.take().is_none() {
+            return Err(e);
+        }
+        return Err(show_failure(&mut canvas, &mut painter, e));
+    }
     if let Some(shown) = startup_shown {
         std::thread::sleep(Duration::from_millis(1500).saturating_sub(shown.elapsed()));
     }
+    app.show_load_notices();
     timing::start_capture_playback(&mut app);
     let mut rack_walk = timing::RackWalk::start(&mut app);
     let mut dirty = true;
@@ -2851,6 +2952,7 @@ pub fn run() -> Result<(), String> {
         trace_dir = None;
     }
     let mut captured_generation = None;
+    let mut render_failures = 0u32;
     'running: loop {
         let started = Instant::now();
         while deadline <= started {
@@ -2890,108 +2992,127 @@ pub fn run() -> Result<(), String> {
             let present_started = Instant::now();
             let uploads = painter.pending_uploads();
             let upload_bytes = uploads.bytes();
+            let mut frame_err = None;
             for &r @ Rect(x, y, w, h) in uploads.regions() {
                 let (pixels, pitch) = painter.upload_data(r, &mut upload_scratch);
-                texture
-                    .update(
-                        (!app.nes_active())
-                            .then(|| sdl2::rect::Rect::new(x, y, w as u32, h as u32)),
-                        pixels,
-                        pitch,
-                    )
-                    .map_err(|e| e.to_string())?;
+                if let Err(e) = texture.update(
+                    (!app.nes_active()).then(|| sdl2::rect::Rect::new(x, y, w as u32, h as u32)),
+                    pixels,
+                    pitch,
+                ) {
+                    frame_err = Some(e.to_string());
+                    break;
+                }
             }
-            // Keep all cumulative damage pending if any update fails above.
-            painter.uploaded();
-            let upload_done = timing.enabled().then(Instant::now);
-            canvas.clear();
-            canvas.copy(&texture, None, None)?;
-            if app.device.is_some() {
-                if let Some(path) = cpu_capture {
-                    match canvas.output_size().and_then(|size| {
-                        canvas
-                            .read_pixels(None, PixelFormatEnum::RGB24)
-                            .map(|rgb| (size, rgb))
-                    }) {
-                        Ok((size, rgb)) => timing::capture_gpu(&path, &painter, size, &rgb),
-                        Err(error) => {
-                            eprintln!("[gr1-gpu-capture] renderer RGB24 readback failed: {error}")
+            let upload_done;
+            if frame_err.is_none() {
+                // Keep all cumulative damage pending if any update fails above.
+                painter.uploaded();
+                upload_done = timing.enabled().then(Instant::now);
+                canvas.clear();
+                if let Err(e) = canvas.copy(&texture, None, None) {
+                    frame_err = Some(e);
+                }
+            } else {
+                upload_done = None;
+            }
+            if let Some(e) = frame_err {
+                render_failures += 1;
+                eprintln!("GR-1 Phoenix: display frame error ({render_failures}): {e}");
+                if render_failures >= 60 {
+                    return Err(format!("Display stopped responding: {e}"));
+                }
+            } else {
+                render_failures = 0;
+                if app.device.is_some() {
+                    if let Some(path) = cpu_capture {
+                        match canvas.output_size().and_then(|size| {
+                            canvas
+                                .read_pixels(None, PixelFormatEnum::RGB24)
+                                .map(|rgb| (size, rgb))
+                        }) {
+                            Ok((size, rgb)) => timing::capture_gpu(&path, &painter, size, &rgb),
+                            Err(error) => {
+                                eprintln!(
+                                    "[gr1-gpu-capture] renderer RGB24 readback failed: {error}"
+                                )
+                            }
                         }
                     }
                 }
-            }
-            let copy_done = timing.enabled().then(Instant::now);
-            canvas.present();
-            let present_time = present_started.elapsed();
-            let display_stages = upload_done.zip(copy_done).map(|(upload, copy)| {
-                [
-                    upload - present_started,
-                    copy - upload,
-                    present_time.saturating_sub(copy - present_started),
-                ]
-            });
-            timing.frame(
-                app.native_poll_time,
-                app.view_sync_time,
-                draw_time,
-                present_time,
-                display_stages,
-                upload_bytes,
-                uploads.regions().len(),
-                app.input_received.take(),
-                &app.trace_screen(),
-            );
-            let strip = app.strip_drawn.take();
-            if let (true, Some(d)) = (readback.enabled(), &app.device) {
-                let part = d.part();
-                let sample = timing::Readback {
-                    grains: d.display.grains[part].iter().map(|g| (g.x, g.y)).collect(),
-                    scan: d.display.scan[part],
-                    position: d.display.position[part],
-                    spray: d.display.spray[part],
-                    lfo: d
-                        .display
-                        .lfo_history
-                        .back()
-                        .map_or([f32::NAN; 2], |(_, v)| *v),
-                };
-                let t = app.demo_started.elapsed().as_secs_f64();
-                if let Some(line) =
-                    readback.frame(Instant::now(), t, polled_screen, part, sample, strip)
-                {
-                    eprintln!("{line}");
-                    if let Some(line) = d.audio_timing_trace() {
+                let copy_done = timing.enabled().then(Instant::now);
+                canvas.present();
+                let present_time = present_started.elapsed();
+                let display_stages = upload_done.zip(copy_done).map(|(upload, copy)| {
+                    [
+                        upload - present_started,
+                        copy - upload,
+                        present_time.saturating_sub(copy - present_started),
+                    ]
+                });
+                timing.frame(
+                    app.native_poll_time,
+                    app.view_sync_time,
+                    draw_time,
+                    present_time,
+                    display_stages,
+                    upload_bytes,
+                    uploads.regions().len(),
+                    app.input_received.take(),
+                    &app.trace_screen(),
+                );
+                let strip = app.strip_drawn.take();
+                if let (true, Some(d)) = (readback.enabled(), &app.device) {
+                    let part = d.part();
+                    let sample = timing::Readback {
+                        grains: d.display.grains[part].iter().map(|g| (g.x, g.y)).collect(),
+                        scan: d.display.scan[part],
+                        position: d.display.position[part],
+                        spray: d.display.spray[part],
+                        lfo: d
+                            .display
+                            .lfo_history
+                            .back()
+                            .map_or([f32::NAN; 2], |(_, v)| *v),
+                    };
+                    let t = app.demo_started.elapsed().as_secs_f64();
+                    if let Some(line) =
+                        readback.frame(Instant::now(), t, polled_screen, part, sample, strip)
+                    {
                         eprintln!("{line}");
+                        if let Some(line) = d.audio_timing_trace() {
+                            eprintln!("{line}");
+                        }
                     }
                 }
-            }
-            if let (Some(dir), Some(d)) = (&trace_dir, &app.device) {
-                if app.tab == 0
-                    && app.modal.is_none()
-                    && captured_generation != Some(d.display.generation)
-                {
-                    let path = dir.join(format!(
-                        "wave-{:06}-slot-{:02}.png",
-                        d.display.generation,
-                        d.slot()
-                    ));
-                    let result = std::fs::create_dir_all(dir)
-                        .map_err(|e| e.to_string())
-                        .and_then(|_| painter.png(&path));
-                    if let Err(e) = result {
-                        eprintln!("[gr1-display] framebuffer capture disabled: {e}");
-                        trace_dir = None;
-                    } else {
-                        eprintln!("[gr1-display] framebuffer={}", path.display());
+                if let (Some(dir), Some(d)) = (&trace_dir, &app.device) {
+                    if app.tab == 0
+                        && app.modal.is_none()
+                        && captured_generation != Some(d.display.generation)
+                    {
+                        let path = dir.join(format!(
+                            "wave-{:06}-slot-{:02}.png",
+                            d.display.generation,
+                            d.slot()
+                        ));
+                        let result = std::fs::create_dir_all(dir)
+                            .map_err(|e| e.to_string())
+                            .and_then(|_| painter.png(&path));
+                        if let Err(e) = result {
+                            eprintln!("[gr1-display] framebuffer capture disabled: {e}");
+                            trace_dir = None;
+                        } else {
+                            eprintln!("[gr1-display] framebuffer={}", path.display());
+                        }
+                        captured_generation = Some(d.display.generation);
                     }
-                    captured_generation = Some(d.display.generation);
                 }
-            }
-            dirty = false;
-            if app.files_ui.pending.is_some() {
-                // The frame naming the bulk operation is on screen; run it.
-                app.run_pending();
-                dirty = true;
+                dirty = false;
+                if app.files_ui.pending.is_some() {
+                    // The frame naming the bulk operation is on screen; run it.
+                    app.run_pending();
+                    dirty = true;
+                }
             }
         }
         let wait = if app.device.is_some()
@@ -3242,8 +3363,10 @@ pub fn run() -> Result<(), String> {
                     }
                     Keycode::F12 => {
                         let path = std::env::temp_dir().join("gr1-ui-current.png");
-                        painter.png(&path)?;
-                        app.notify("Screen captured");
+                        match painter.png(&path) {
+                            Ok(()) => app.notify("Screen captured"),
+                            Err(e) => app.error(&format!("Screen capture: {e}")),
+                        }
                     }
                     Keycode::Up | Keycode::Down
                         if app.list.is_some() && app.modal.is_none() && app.live.is_none() =>
@@ -3353,6 +3476,24 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod workflow_tests {
     use super::*;
+
+    #[test]
+    fn startup_failure_screen_shows_the_error() {
+        let mut p = Painter::new().unwrap();
+        let error = "/media/internal/user/perf/performance01/003/Patch.grp: Invalid number \
+                     for grain_size: abc; Stock GR-1 application is still running";
+        draw_failure(&mut p, error);
+        if let Some(path) = std::env::var_os("GR1_FAILURE_PNG") {
+            p.png(Path::new(&path)).unwrap();
+        }
+        let background = p.pixels[..4].to_vec();
+        let drawn = |y: usize| {
+            p.pixels[y * 3200..(y + 24) * 3200]
+                .chunks(4)
+                .any(|px| px != background)
+        };
+        assert!(drawn(48) && drawn(100) && drawn(124) && drawn(392));
+    }
 
     #[test]
     fn sample_copy_preserves_destination_sound_and_can_be_reverted() {

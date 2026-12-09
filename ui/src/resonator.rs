@@ -2,10 +2,13 @@
 //! mutates the DSP handle and scratch buffer. No output device is opened here.
 use libloading::Library;
 use std::{
-    cell::UnsafeCell,
+    cell::{Cell, UnsafeCell},
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
+        atomic::{
+            fence, AtomicBool, AtomicU32,
+            Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst},
+        },
         OnceLock,
     },
 };
@@ -184,7 +187,7 @@ impl Shared {
     }
 }
 pub fn available() -> bool {
-    controls().available.load(SeqCst)
+    controls().available.load(Acquire)
 }
 #[cfg(test)]
 pub fn publish(sound: Sound, offsets: [f32; 7]) {
@@ -201,25 +204,26 @@ pub fn publish_shared(
     post: crate::post_fx::Raw,
 ) {
     let c = controls();
-    c.revision.fetch_add(1, SeqCst);
+    c.revision.fetch_add(1, Relaxed);
+    fence(AcqRel);
     for (target, value) in c.values.iter().zip(sound.0) {
-        target.store(value.to_bits(), SeqCst);
+        target.store(value.to_bits(), Relaxed);
     }
     if !available() {
-        c.values[0].store(0, SeqCst);
+        c.values[0].store(0, Relaxed);
     }
     for (target, value) in c.offsets.iter().zip(offsets) {
-        target.store(value.to_bits(), SeqCst);
+        target.store(value.to_bits(), Relaxed);
     }
     let words: [u32; crate::motion::RAW_WORDS] = unsafe { std::mem::transmute(motion) };
     for (target, value) in c.motion.iter().zip(words) {
-        target.store(value, SeqCst);
+        target.store(value, Relaxed);
     }
     let words: [u32; crate::post_fx::RAW_WORDS] = unsafe { std::mem::transmute(post) };
     for (target, value) in c.post.iter().zip(words) {
-        target.store(value, SeqCst);
+        target.store(value, Relaxed);
     }
-    c.revision.fetch_add(1, SeqCst);
+    c.revision.fetch_add(1, Release);
 }
 struct Controls {
     revision: AtomicU32,
@@ -266,28 +270,30 @@ fn controls() -> &'static Controls {
 }
 pub fn live() -> Option<([f32; 8], [f32; 7], [u32; 2])> {
     let c = controls();
-    let before = c.live_revision.load(SeqCst);
+    let before = c.live_revision.load(Acquire);
     if before % 2 != 0 {
         return None;
     }
     let result = (
-        c.cv.each_ref().map(|v| f32::from_bits(v.load(SeqCst))),
+        c.cv.each_ref().map(|v| f32::from_bits(v.load(Relaxed))),
         c.effective
             .each_ref()
-            .map(|v| f32::from_bits(v.load(SeqCst))),
-        c.triggers.each_ref().map(|v| v.load(SeqCst)),
+            .map(|v| f32::from_bits(v.load(Relaxed))),
+        c.triggers.each_ref().map(|v| v.load(Relaxed)),
     );
-    (c.live_revision.load(SeqCst) == before).then_some(result)
+    fence(Acquire);
+    (c.live_revision.load(Relaxed) == before).then_some(result)
 }
 /// Input magnitude, envelope CV and tap availability from one callback snapshot.
 pub fn envelope_live() -> Option<(f32, f32, u32)> {
     let c = controls();
-    let before = c.live_revision.load(SeqCst);
+    let before = c.live_revision.load(Acquire);
     if !available() || before % 2 != 0 {
         return None;
     }
-    let v = c.envelope.each_ref().map(|a| a.load(SeqCst));
-    (c.live_revision.load(SeqCst) == before).then_some((
+    let v = c.envelope.each_ref().map(|a| a.load(Relaxed));
+    fence(Acquire);
+    (c.live_revision.load(Relaxed) == before).then_some((
         f32::from_bits(v[0]),
         f32::from_bits(v[1]),
         v[2],
@@ -296,27 +302,29 @@ pub fn envelope_live() -> Option<(f32, f32, u32)> {
 /// Streams L gain/cutoff, then R gain/cutoff, from the sole DSP consumer.
 pub fn post_live() -> Option<[f32; 4]> {
     let c = controls();
-    let before = c.live_revision.load(SeqCst);
+    let before = c.live_revision.load(Acquire);
     if !available() || before % 2 != 0 {
         return None;
     }
     let value = c
         .post_meters
         .each_ref()
-        .map(|a| f32::from_bits(a.load(SeqCst)));
-    (c.live_revision.load(SeqCst) == before).then_some(value)
+        .map(|a| f32::from_bits(a.load(Relaxed)));
+    fence(Acquire);
+    (c.live_revision.load(Relaxed) == before).then_some(value)
 }
 pub fn post_effective() -> Option<[f32; 33]> {
     let c = controls();
-    let before = c.live_revision.load(SeqCst);
+    let before = c.live_revision.load(Acquire);
     if !available() || before % 2 != 0 {
         return None;
     }
     let values = c
         .post_effective
         .each_ref()
-        .map(|v| f32::from_bits(v.load(SeqCst)));
-    (c.live_revision.load(SeqCst) == before).then_some(values)
+        .map(|v| f32::from_bits(v.load(Relaxed)));
+    fence(Acquire);
+    (c.live_revision.load(Relaxed) == before).then_some(values)
 }
 fn modulated(mut bases: [f32; 11], offsets: [f32; 7]) -> [f32; 11] {
     for ((i, id), offset) in [5, 6, 7, 8, 9, 4, 10].into_iter().zip(MOD_IDS).zip(offsets) {
@@ -340,13 +348,14 @@ pub fn set(id: &str, value: f32) -> Result<(), String> {
     if !value.is_finite() {
         return Err("Resonator value must be finite".into());
     }
-    if i == 0 && value != 0. && !controls().available.load(SeqCst) {
+    if i == 0 && value != 0. && !controls().available.load(Acquire) {
         return Err("Resonator processor is unavailable".into());
     }
     let c = controls();
-    c.revision.fetch_add(1, SeqCst);
-    c.values[i].store(value.to_bits(), SeqCst);
-    c.revision.fetch_add(1, SeqCst);
+    c.revision.fetch_add(1, Relaxed);
+    fence(AcqRel);
+    c.values[i].store(value.to_bits(), Relaxed);
+    c.revision.fetch_add(1, Release);
     Ok(())
 }
 #[repr(C)]
@@ -385,17 +394,27 @@ impl Params {
         }
     }
     fn snapshot(&mut self) {
+        self.snapshot_if_changed(None);
+    }
+    fn snapshot_if_changed(&mut self, last_revision: Option<&Cell<u32>>) {
         let c = controls();
-        let before = c.revision.load(SeqCst);
-        if before % 2 != 0 {
+        let before = c.revision.load(Acquire);
+        if before % 2 != 0 || last_revision.is_some_and(|last| last.get() == before) {
             return;
         }
-        let v = c.values.each_ref().map(|a| f32::from_bits(a.load(SeqCst)));
-        let offsets = c.offsets.each_ref().map(|a| f32::from_bits(a.load(SeqCst)));
-        let words = c.motion.each_ref().map(|a| a.load(SeqCst));
-        let post = c.post.each_ref().map(|a| a.load(SeqCst));
-        if c.revision.load(SeqCst) != before {
+        let v = c.values.each_ref().map(|a| f32::from_bits(a.load(Relaxed)));
+        let offsets = c
+            .offsets
+            .each_ref()
+            .map(|a| f32::from_bits(a.load(Relaxed)));
+        let words = c.motion.each_ref().map(|a| a.load(Relaxed));
+        let post = c.post.each_ref().map(|a| a.load(Relaxed));
+        fence(Acquire);
+        if c.revision.load(Relaxed) != before {
             return;
+        }
+        if let Some(last) = last_revision {
+            last.set(before);
         }
         let v = modulated(v, offsets);
         *self = Self {
@@ -604,6 +623,7 @@ pub struct Processor {
     envelope_readback: unsafe extern "C" fn(*mut libc::c_void, *mut f32, *mut u32),
     buffer: UnsafeCell<[f32; 4096]>,
     params: UnsafeCell<Params>,
+    last_revision: Cell<u32>,
     _library: Library,
 }
 // The sole native converter caller owns mutable DSP/buffer access. UI accesses
@@ -676,6 +696,7 @@ impl Processor {
                 envelope_readback,
                 buffer: UnsafeCell::new([0.; 4096]),
                 params: UnsafeCell::new(Params::defaults()),
+                last_revision: Cell::new(u32::MAX),
                 _library: library,
             })
         }
@@ -687,7 +708,7 @@ impl Processor {
             return input;
         }
         let params = &mut *self.params.get();
-        params.snapshot();
+        params.snapshot_if_changed(Some(&self.last_revision));
         let output = (*self.buffer.get()).as_mut_ptr();
         let changed = (self.process)(self.context, params, frames, input, output) != 0;
         let mut cv = [0.; 8];
@@ -707,31 +728,32 @@ impl Processor {
         let mut envelope_status = 0;
         (self.envelope_readback)(self.context, envelope.as_mut_ptr(), &mut envelope_status);
         let c = controls();
-        c.live_revision.fetch_add(1, SeqCst);
+        c.live_revision.fetch_add(1, Relaxed);
+        fence(AcqRel);
         for (a, v) in c.envelope.iter().zip([
             envelope[0].to_bits(),
             envelope[1].to_bits(),
             envelope_status,
         ]) {
-            a.store(v, SeqCst);
+            a.store(v, Relaxed);
         }
 
         for (a, v) in c.cv.iter().zip(cv) {
-            a.store(v.to_bits(), SeqCst);
+            a.store(v.to_bits(), Relaxed);
         }
         for (a, v) in c.effective.iter().zip(effective) {
-            a.store(v.to_bits(), SeqCst);
+            a.store(v.to_bits(), Relaxed);
         }
         for (a, v) in c.triggers.iter().zip(triggers) {
-            a.store(v, SeqCst);
+            a.store(v, Relaxed);
         }
         for (a, v) in c.post_meters.iter().zip(meters) {
-            a.store(v.to_bits(), SeqCst);
+            a.store(v.to_bits(), Relaxed);
         }
         for (a, v) in c.post_effective.iter().zip(post_effective) {
-            a.store(v.to_bits(), SeqCst);
+            a.store(v.to_bits(), Relaxed);
         }
-        c.live_revision.fetch_add(1, SeqCst);
+        c.live_revision.fetch_add(1, Release);
         if changed {
             output
         } else {

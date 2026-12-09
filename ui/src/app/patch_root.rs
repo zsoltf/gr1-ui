@@ -1004,7 +1004,7 @@ impl App {
                 return;
             }
             let (lo, hi, step) = self.target_range(target);
-            let value = (((lo + (hi - lo) * fraction) / step).round() * step).clamp(lo, hi);
+            let value = super::within(((lo + (hi - lo) * fraction) / step).round() * step, lo, hi);
             if let LiveTarget::Setting(i) = target {
                 let value = self.ordered_split(i, value);
                 self.set(i, value);

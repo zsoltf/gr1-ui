@@ -272,12 +272,18 @@ impl Worker {
         let c = controls.clone();
         let sound_update = Arc::new(Mutex::new(None));
         let updates = sound_update.clone();
-        let thread = thread::spawn(move || run(rx, c, monitor, directory, v, updates, saver));
+        // If the system refuses the thread, its receiver drops with the
+        // closure and every send reports the error instead of a panic.
+        let thread = thread::Builder::new()
+            .name("NES".into())
+            .spawn(move || run(rx, c, monitor, directory, v, updates, saver))
+            .map_err(|e| eprintln!("GR-1 NES: worker thread: {e}"))
+            .ok();
         Self {
             tx,
             sound_update,
             view,
-            thread: Some(thread),
+            thread,
         }
     }
     pub fn send(&self, command: Command) -> Result<(), String> {

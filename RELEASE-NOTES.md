@@ -4,12 +4,48 @@ GR-1 Phoenix continues the GR-1 UI project and is released as a preview while
 it is tested. The original GR-1 granular engine, the firmware 3.4.4 target and
 saved data are retained.
 
+## 0.2.2
+
+- Phoenix accepts the same GR-1 boards official firmware 3.4.4 supports:
+  Raspberry Pi 3 Model B Plus (tested), and Pi 3 Model B, Pi 4 Model B, Compute
+  Module 3, Compute Module 3 Plus and Zero 2 (untested), by device-tree model
+  or CPU revision.
+- Phoenix finds performances in folders named `performance1` to
+  `performance9`, as the original interface names new slots. Such a folder as
+  the current performance stopped Phoenix at startup.
+- Phoenix loads damaged or unexpected data as the original interface does, at
+  startup and in **Load > Patch** and **Revert**. Individual out-of-range or
+  malformed patch and multi settings are repaired in place instead of resetting
+  the whole patch; a missing or unreadable performance, patch or setting loads
+  its defaults; a preset folder with several patch files uses the first; a
+  missing sample is replaced by the folder's first supported audio file (`.wav`,
+  `.avr`, `.ogg`, `.flac`, `.aiff`, `.aif`), else silence. A notice names each
+  replacement, and nothing is changed on disk until you save.
+- The Phoenix logo appears immediately on startup, and GPT-formatted USB sticks
+  with an unmounted `EFI` partition no longer add a 30-second startup wait. If
+  Phoenix cannot start—including an unsupported board, a failed file check or a
+  runtime error—the GR-1 saves `gr1-phoenix-log.txt` to the USB stick and
+  internal storage (and copies an internal log onto a `gr1-use-original.txt`
+  recovery stick), shows runtime startup errors on screen, and starts the
+  original interface instead of a black screen.
+- Every place in the Phoenix source that could stop it was checked. Fixed:
+  eight or more update files on a USB stick stopped every start (Firmware now
+  lists the six newest); a patch with a negative slider range stopped Phoenix
+  when a voice pitch was edited; an oversized settings, performance or patch
+  file now loads defaults with a notice; optional UART read gating and transient
+  frame errors degrade without stopping synthesis.
+- Lower DSP load when running all four parts and the shared modules together:
+  faster sample-rate conversion, 44.1 kHz Delay/Reverb, block-rate post-effects
+  and Envelope follower, lock-free routing updates, and keeping VideoCore
+  display worker threads on CPU 0 away from synthesis.
+- Stale panel serial bytes queued on `/dev/ttyAMA0` before synthesis starts are
+  flushed on startup, so restarting the GR-1 cannot alter the focused part's
+  loaded patch.
+
 ## 0.2.1
 
-- Phoenix also starts on GR-1 units with a Raspberry Pi 3 Model B. It is
-  untested there and has less processing headroom than on the 3 Model B Plus
-  (1.2 GHz instead of 1.4 GHz), so heavy routing may need lighter settings.
-  Other boards keep the original interface.
+- The startup check also accepts a Raspberry Pi 3 Model B; it is untested
+  there. Other boards keep the original interface.
 
 ## New in 0.2
 
@@ -41,9 +77,10 @@ saved data are retained.
 
 ## Known limits
 
-- Built for GR-1 units with a Raspberry Pi 3 Model B Plus; the 3 Model B is
-  untested and has less headroom. Processing capacity
-  depends on the chosen effects, routes and granular load.
+- Tested on GR-1 units with a Raspberry Pi 3 Model B Plus; Pi 3 Model B, Pi 4
+  Model B, Compute Module 3 / 3 Plus and Zero 2 are accepted as in firmware
+  3.4.4 and untested. Processing capacity depends on the chosen effects, routes
+  and granular load.
 - FX programs load on Select. Changing between processor sets briefly fades.
 - Added FX and Resonate instances have their own CV; MIDI and macro
   assignments address the first instances.

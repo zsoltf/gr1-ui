@@ -321,7 +321,10 @@ impl App {
             }
             Binding::Depth(m, row) => {
                 let r = self.patch().macros.0[m].routes[row];
-                let (lo, hi, step) = r.target.unwrap().range();
+                let Some(target) = r.target else {
+                    return (-1., 1., 1., r.amount);
+                };
+                let (lo, hi, step) = target.range();
                 (lo - hi, hi - lo, step, r.amount)
             }
             Binding::MacroLfo(m, f) => {

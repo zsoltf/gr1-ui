@@ -77,7 +77,7 @@ def main():
     if any(not (source / name).is_file() for name in sources):
         raise ValueError('Incomplete source checkout')
     output.parent.mkdir(parents=True, exist_ok=True)
-    flags = ['-std=c++11', '-O3', '-DTEST', '-fno-exceptions', '-fno-rtti']
+    flags = ['-std=c++11', '-O3', '-fno-math-errno', '-fno-trapping-math', '-DTEST', '-fno-exceptions', '-fno-rtti']
     if args.streams or args.postfx or args.library or args.path or args.graph:
         # Match embedded fixed-point two's-complement arithmetic, including
         # defined C++20 signed shifts. Do not mutate the pinned source checkout.
@@ -146,7 +146,7 @@ def main():
                 header='\n'.join(lines).strip()
                 if 'Copyright' in header: headers.add(header)
         (output.parent/'RINGS-DSP-LICENSE.txt').write_text(
-            f'Original Rings, Tides 2, Marbles and Streams DSP by Emilie Gillet. eurorack {REVISION}; stmlib {STMLIB_REVISION}.\nMarbles lag interpolation has an exact-endpoint guard in tools/rings/marbles_lag.cc.\n\n'+
+            f'Original Rings, Tides 2, Marbles and Streams DSP by Emilie Gillet. eurorack {REVISION}; stmlib {STMLIB_REVISION}.\nMarbles lag interpolation has an exact-endpoint guard in tools/rings/marbles_lag.cc; the post-effects Griesinger reverb scales Rings delay taps to 44.1 kHz in tools/rings/post_fx.h.\n\n'+
             '\n\n'.join(sorted(headers))+'\n')
         notices = [ROOT/'tools/numberz/LICENSE.core',
                    *sorted((ROOT/'tools/numberz/programs/licenses').iterdir())]

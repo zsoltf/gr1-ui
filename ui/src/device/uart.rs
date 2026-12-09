@@ -47,6 +47,44 @@ unsafe fn set_errno(value: i32) {
     }
 }
 
+/// Discard stale pre-synthesis UART input on a quiet packet boundary.
+///
+/// On a warm Pi reboot (`shutdown -r now`), the 12 V ATmega644 panel MCU stays
+/// in `pi_up` mode at 115200 baud while the kernel PL011 driver holds
+/// `/dev/ttyAMA0` at 9600 baud until `init_mcu_proto` calls
+/// `tcsetattr(..., TCSANOW)` (without `TCSAFLUSH`). Wrong-baud bytes queued
+/// before `libgr_start_synthesis` would otherwise parse as spurious `POT`
+/// packets (such as `[0x01, 0x00, hi >= 4, lo]` zeroing Part 1 Sustain).
+pub(super) unsafe fn flush_startup_input(fd: i32, settle_first: bool) -> usize {
+    if fd < 0 || libc::isatty(fd) != 1 {
+        return 0;
+    }
+    if settle_first {
+        // Allow any frame straddling `init_mcu_proto`'s `TCSANOW` baud switch
+        // (~0.35 ms for a 4-byte 115200-baud packet) to finish arriving.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let mut total = 0usize;
+    for _ in 0..5 {
+        let mut available: libc::c_int = 0;
+        if libc::ioctl(fd, libc::FIONREAD, &mut available) != 0 || available <= 0 {
+            if !settle_first && total == 0 {
+                break;
+            }
+            let _ = libc::tcflush(fd, libc::TCIFLUSH);
+            break;
+        }
+        total = total.saturating_add(available as usize);
+        if libc::tcflush(fd, libc::TCIFLUSH) != 0 {
+            break;
+        }
+        // 1 ms is >11 byte-times at 115200 baud: if another byte arrived during
+        // that window, flush again so a 4-byte packet is never split in half.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    total
+}
+
 pub(super) struct Prepared {
     original: Read,
     slot: *mut Read,
@@ -230,6 +268,38 @@ mod tests {
                 read_ready(&h, slave, bytes.as_mut_ptr().cast(), bytes.len()),
                 0
             );
+            // Stale wrong-baud boot bytes (e.g. [1, 0, 0xfe, 0xff]) must be
+            // discarded cleanly before synthesis starts without corrupting the
+            // next valid 4-byte MCU packet.
+            writer.write_all(&[1, 0, 0xfe, 0xff]).unwrap();
+            let wait_end = Instant::now() + Duration::from_secs(1);
+            let mut queued: libc::c_int = 0;
+            while queued < 4 {
+                assert!(Instant::now() < wait_end);
+                assert_eq!(libc::ioctl(slave, libc::FIONREAD, &mut queued), 0);
+                if queued < 4 {
+                    std::thread::yield_now();
+                }
+            }
+            assert_eq!(flush_startup_input(slave, true), 4);
+            assert_eq!(flush_startup_input(slave, false), 0);
+            assert_eq!(
+                read_ready(&h, slave, bytes.as_mut_ptr().cast(), bytes.len()),
+                0
+            );
+            writer.write_all(&[1, 0, 1, 160]).unwrap();
+            let end = Instant::now() + Duration::from_secs(1);
+            let mut post_flush = Vec::new();
+            while post_flush.len() < 4 {
+                assert!(Instant::now() < end);
+                let n = read_ready(&h, slave, bytes.as_mut_ptr().cast(), 4);
+                assert!(n >= 0 && n <= 4);
+                post_flush.extend_from_slice(&bytes[..n as usize]);
+                if n == 0 {
+                    std::thread::yield_now();
+                }
+            }
+            assert_eq!(post_flush, [1, 0, 1, 160]);
         }
     }
 }

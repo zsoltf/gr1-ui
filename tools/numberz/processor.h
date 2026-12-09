@@ -74,8 +74,8 @@ class Processor {
  private:
   fv1_engine* engine_ = nullptr;
   bool loaded_ = false;
-  gr1_dsp::Converter<2, 8192, true> down_;
-  gr1_dsp::Converter<2, 11025, true> up_;
+  gr1_dsp::Converter<2, 256, true, 0> down_;
+  gr1_dsp::Converter<2, 256, true, 1> up_;
   float dry_[128][2] = {}, wet_[256][2] = {};
   uint64_t frames_ = 0, produced_ = 0, virtual_frames_ = 0;
 };

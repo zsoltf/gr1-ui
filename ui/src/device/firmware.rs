@@ -146,8 +146,12 @@ fn verify_phoenix(dir: &Path) -> Result<(), String> {
     };
     for line in sums.lines().filter(|l| !l.trim().is_empty()) {
         let (hash, name) = line.split_once("  ").ok_or("Damaged Phoenix checksums")?;
-        let bytes = fs::read(dir.join(name)).map_err(|_| format!("Missing Phoenix file {name}"))?;
-        if format!("{:x}", Sha256::digest(&bytes)) != hash {
+        // Hash as a stream: a file in the archive may be larger than memory.
+        let mut file =
+            fs::File::open(dir.join(name)).map_err(|_| format!("Missing Phoenix file {name}"))?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher).map_err(|e| format!("Phoenix file {name}: {e}"))?;
+        if format!("{:x}", hasher.finalize()) != hash {
             return Err(format!("Phoenix file {name} does not match its checksum"));
         }
     }

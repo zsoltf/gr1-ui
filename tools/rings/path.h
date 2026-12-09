@@ -33,6 +33,7 @@ public:
         (voices != 1 && voices != 2 && voices != 4))
       return false;
     rate_ = rate;
+    slew_step_ = 1.0f / (0.005f * static_cast<float>(rate));
     identity_ = identity;
     internal_ = internal;
     up_.Init(rate, 48000, 32);
@@ -129,14 +130,16 @@ public:
       raw_ = wet;
       Stereo dry = dry_[frames_ % 128];
       dry_[frames_ % 128] = source;
-      float step = 1.0f / (0.005f * rate_);
-      width_ += std::max(-step, std::min(step, width_target_ - width_));
+      const float step = slew_step_;
+      if (width_ != width_target_)
+        width_ += std::max(-step, std::min(step, width_target_ - width_));
       if (width_ != 1.f) {
         const float mid = (wet.l + wet.r) * .5f;
         const float side = (wet.l - wet.r) * (.5f * width_);
         wet = {mid + side, mid - side};
       }
-      mix_ += std::max(-step, std::min(step, target_ - mix_));
+      if (mix_ != target_)
+        mix_ += std::max(-step, std::min(step, target_ - mix_));
       if (mix_ == 0)
         output[i] = dry;
       else if (mix_ == 1)
@@ -197,7 +200,7 @@ private:
   }
   int rate_, fill_, high_water_;
   bool internal_, identity_;
-  float mix_, target_, width_, width_target_;
+  float mix_, target_, width_, width_target_, slew_step_ = 1.0f / (0.005f * 44100.0f);
   uint64_t frames_, produced_, blocks_, missed_;
   Converter<2> up_, down_;
   Stereo raw_{};

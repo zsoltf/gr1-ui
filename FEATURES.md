@@ -170,11 +170,13 @@ instrument, rather than claims that the original GR-1 lacked these functions.
 ## Installation, preview and engineering work
 
 - One Rust interface using the original GR-1 engine on the existing OS,
-  targeting official firmware 3.4.4 on a Pi 3 Model B Plus (tested) or
-  3 Model B (untested).
+  targeting official firmware 3.4.4 on the boards 3.4.4 supports: Raspberry Pi
+  3 Model B Plus (tested), and Pi 3 Model B, Pi 4 Model B, Compute Module 3,
+  Compute Module 3 Plus and Zero 2 (untested).
 - An owner-side browser installer that combines the public UI package with
   the owner's official firmware file locally, producing a private USB update.
-- The original interface still starts from a startup file on a USB stick.
+- The original interface still starts from a startup file on a USB stick, or
+  automatically with a `gr1-phoenix-log.txt` report if Phoenix cannot start.
 - A separate desktop preview with disposable demonstration state, keyboard
   equivalents of panel navigation and screenshot/render-benchmark tools.
 - Reproducible source and device packages with dependency licenses, exact NES

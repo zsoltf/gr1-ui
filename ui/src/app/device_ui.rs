@@ -276,7 +276,8 @@ impl App {
                 .iter()
                 .enumerate()
                 .map(|(i, path)| {
-                    let name = storage::Performance::read(&path.join("performance.grm"))
+                    // Named as it loads: values the load repairs keep the name.
+                    let name = storage::Performance::parse(&path.join("performance.grm"))
                         .map(|p| p.document.text("name").to_string())
                         .unwrap_or_else(|_| format!("Empty {:02}", i + 1));
                     (name, vec![])
@@ -284,13 +285,42 @@ impl App {
                 .collect();
         }
     }
+    /// Show what the last load replaced, as stock's popups do, and log each line.
+    pub(super) fn show_load_notices(&mut self) {
+        let Some(notices) = self.device.as_mut().map(|d| std::mem::take(&mut d.notices)) else {
+            return;
+        };
+        for notice in &notices {
+            eprintln!("GR-1 load: {notice}");
+        }
+        if let Some(first) = notices.first() {
+            // The count leads: the main face shows two short lines.
+            let count = match notices.len() {
+                1 => "1 repair".to_string(),
+                n => format!("{n} repairs"),
+            };
+            self.error(&format!("{count}. {first}"));
+            // Longer than other notices: it may appear while nobody looks.
+            self.toast_until = Instant::now() + Duration::from_secs(15);
+        }
+    }
     pub(super) fn device_result<T>(&mut self, result: Result<T>) -> Option<T> {
         match result {
             Ok(v) => {
                 self.sync_device_view();
+                self.show_load_notices();
                 Some(v)
             }
             Err(e) => {
+                // A failed load's replacements are logged, not shown later.
+                for notice in self
+                    .device
+                    .as_mut()
+                    .map(|d| std::mem::take(&mut d.notices))
+                    .unwrap_or_default()
+                {
+                    eprintln!("GR-1 load: {notice}");
+                }
                 eprintln!("GR-1: {e}");
                 self.notify(&e);
                 None

@@ -143,6 +143,10 @@ impl Entry {
         })
     }
     pub fn load(path: &Path) -> Result<Self, String> {
+        // A saved chain is a few kilobytes; a huge file is refused unread.
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20) {
+            return Err("Effect chain file too large".into());
+        }
         Self::parse(
             &serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Invalid effect chain: {e}"))?,
@@ -528,6 +532,25 @@ mod tests {
     use super::*;
     fn factory(shared: &Shared, id: &str) -> Entry {
         factories(shared).into_iter().find(|e| e.id == id).unwrap()
+    }
+    #[test]
+    fn an_oversized_chain_file_is_refused_unread() {
+        // Panic audit: a huge file in the chain folder was read whole.
+        let dir = std::env::temp_dir().join(format!("gr1-chain-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.json");
+        let shared = Shared::default();
+        let mut bytes = serde_json::to_vec(&factories(&shared)[0].encode()).unwrap();
+        bytes.resize((1 << 20) + 1, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            Entry::load(&path).err().as_deref(),
+            Some("Effect chain file too large")
+        );
+        bytes.truncate(1 << 20);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(Entry::load(&path).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn identities_survive_repeated_recall_collision_restart_and_saved_routing() {

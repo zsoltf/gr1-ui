@@ -50,6 +50,34 @@ pub struct EchoStep {
 const SET_MULTIDISPLAY: u8 = abi::ACTION_SET_MULTIDISPLAY as u8;
 const SET_PRESET: u8 = abi::ACTION_SET_PRESET as u8;
 const MAIN: u8 = 6;
+
+#[cfg(target_os = "linux")]
+fn current_task_tids() -> Vec<i32> {
+    fs::read_dir("/proc/self/task")
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|tid| *tid > 0)
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn pin_pre_engine_threads_to_cpu0(pre_engine_tids: &[i32]) {
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_ZERO(&mut set);
+        libc::CPU_SET(0, &mut set);
+        for &tid in pre_engine_tids {
+            let comm =
+                fs::read_to_string(format!("/proc/self/task/{tid}/comm")).unwrap_or_default();
+            if matches!(comm.trim(), "synth" | "grains1" | "grains2") {
+                continue;
+            }
+            let _ = libc::sched_setaffinity(tid, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        }
+    }
+}
 /// The notifications the applied edits produce, in order, starting from the
 /// native multi `start` (part edits keep its patch slots). From the pinned
 /// libgr.so.1.0.1, read statically and never run here:
@@ -524,19 +552,19 @@ pub struct Device {
     /// the native calls that actually ran (a refused or partial change owes
     /// only what ran). Taken by the App when it navigates.
     pub part_echo: Vec<EchoStep>,
+    /// What the last load replaced, one line each; taken by the App to show.
+    pub notices: Vec<String>,
 }
 impl Device {
     pub fn open(library: &Path, root: &Path) -> Result<Self> {
         let layout = layout::Layout::detect(root);
-        let mut system = Document::defaults("system");
-        let system_path = layout.system_settings();
-        if system_path.exists() {
-            system.merge(Document::read(&system_path, "system")?);
-        }
+        let (system, mut notices) = read_system(&layout.system_settings());
         let slot = system.number("current_performance")?.clamp(0., 49.) as usize;
         let performance_paths = layout.slots();
-        // Files are parsed and validated before native state or audio is changed.
-        let (perf, docs) = read_performance(&layout.slot(slot))?;
+        // Files are read before native state or audio is changed.
+        let loaded = read_performance(&layout.slot(slot));
+        notices.extend(loaded.notices);
+        let (perf, docs) = (loaded.performance, loaded.docs);
         let engine = Engine::open(library)?;
         let mut result = Self {
             engine,
@@ -585,18 +613,27 @@ impl Device {
             audio_cards: fs::read_to_string("/proc/asound/cards").unwrap_or_default(),
             last_hotplug: std::time::Instant::now(),
             part_echo: vec![],
+            notices,
         };
         result.system.merge(result.performance.document.clone());
         result.send_settings()?;
-        result.install_performance(docs)?;
-        result.change_directory(result.layout.internal())?;
+        result.install_performance(docs, loaded.samples)?;
+        if let Err(e) = result.change_directory(result.layout.internal()) {
+            result.notices.push(format!("Files: {e}"));
+        }
         Ok(result)
     }
     pub fn start(&mut self) -> Result<()> {
         // SDL/VideoCore must create their threads first, as in the stock GUI.
         // libgr_start_synthesis pins its caller to CPU 0 with SCHED_FIFO;
         // graphics threads created afterwards inherit those constraints.
+        #[cfg(target_os = "linux")]
+        let pre_engine_tids = current_task_tids();
         self.engine.start()?;
+        // Keep pre-existing SDL/VideoCore worker threads (such as VCHIQ) on
+        // CPU 0 under SCHED_OTHER so they never migrate onto Core 1's synth loop.
+        #[cfg(target_os = "linux")]
+        pin_pre_engine_threads_to_cpu0(&pre_engine_tids);
         self.poll()?;
         Ok(())
     }
@@ -640,10 +677,16 @@ impl Device {
         self.performance.multis[self.performance.current].stencilnr_in_focus as usize
     }
     fn capture(&mut self) -> Result<usize> {
-        let slot = unsafe { (self.engine.api.gr_get_patchnum)() } as usize;
-        if slot >= 32 {
-            return Err("Native engine returned an invalid preset".into());
-        }
+        let raw_slot = unsafe { (self.engine.api.gr_get_patchnum)() };
+        let slot = if (0..32).contains(&raw_slot) {
+            raw_slot as usize
+        } else {
+            let fallback = self.slot().min(31);
+            eprintln!(
+                "[gr1-capture] native engine reported preset {raw_slot}; using slot {fallback}"
+            );
+            fallback
+        };
         let state = self.base_snapshot();
         self.view.capture_patch(
             slot,
@@ -652,22 +695,32 @@ impl Device {
             &mut self.dirty[slot],
             state,
         );
+        let previous = (self.performance.current, self.performance.multis);
         self.performance.current = state.current_multi_preset.clamp(0, 3) as usize;
         self.performance.multis = state.multi_presets;
-        self.performance.validate()?;
+        if self.performance.validate().is_err() {
+            for note in self.performance.repair() {
+                eprintln!("[gr1-capture] repaired live multi state: {note}");
+            }
+            if let Err(e) = self.performance.validate() {
+                eprintln!("[gr1-capture] keeping previous multi state ({e})");
+                (self.performance.current, self.performance.multis) = previous;
+            }
+        }
         self.recall_macro_membership();
         self.expire_comparison();
         Ok(slot)
     }
     pub fn poll(&mut self) -> Result<Vec<PanelEvent>> {
         if self.last_hotplug.elapsed() >= std::time::Duration::from_secs(1) {
-            let cards = fs::read_to_string("/proc/asound/cards").map_err(|e| e.to_string())?;
-            if cards != self.audio_cards {
-                unsafe {
-                    (self.engine.api.alsamidi_restart)();
-                    (self.engine.api.arecord_connect_sampler)();
+            if let Ok(cards) = fs::read_to_string("/proc/asound/cards") {
+                if cards != self.audio_cards {
+                    unsafe {
+                        (self.engine.api.alsamidi_restart)();
+                        (self.engine.api.arecord_connect_sampler)();
+                    }
+                    self.audio_cards = cards;
                 }
-                self.audio_cards = cards;
             }
             self.last_hotplug = std::time::Instant::now();
         }
@@ -1219,9 +1272,15 @@ impl Device {
         if slot != self.slot() {
             return Err("Select the destination part first".into());
         }
-        let path = storage::patch_file(path)?;
-        let doc = Document::patch(&path)?;
-        let sample = resolve_sample(&path, &doc)?;
+        let (mut doc, sample, notice) = if path.is_dir() {
+            read_preset(path)
+        } else {
+            read_patch_file(path)?
+        };
+        let mut notices = Vec::new();
+        if let Some(notice) = notice {
+            notices.push(notice);
+        }
         // install_patch re-selects the focused preset with gr_set_preset,
         // whose parts_set_preset reports MAIN and SET_PRESET while visual
         // feedback is on (0x1a0ec): Revert and Load then left Presets for
@@ -1230,11 +1289,27 @@ impl Device {
         unsafe {
             (self.engine.api.gr_visual_updates_off)();
         }
-        let installed = self.install_patch(slot, &doc, &sample);
+        let installed = match sample.as_deref() {
+            Some(sample_path) => match self.install_patch(slot, &doc, Some(sample_path)) {
+                Ok(frames) => Ok(frames),
+                Err(e) => {
+                    let name = sample_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    let short = e.replace(&sample_path.display().to_string(), &name);
+                    notices.push(format!("{short}; silent"));
+                    doc.put("sample", "empty.wav");
+                    self.install_patch(slot, &doc, None)
+                }
+            },
+            None => self.install_patch(slot, &doc, None),
+        };
         unsafe {
             (self.engine.api.gr_visual_updates_on)();
         }
         installed?;
+        self.notices.extend(notices);
         self.documents[slot] = doc;
         self.dirty[slot] = true;
         self.view.patch(slot);
@@ -1242,18 +1317,41 @@ impl Device {
         self.refresh_waveform();
         Ok(())
     }
-    fn install_patch(&mut self, slot: usize, doc: &Document, sample: &Path) -> Result<i32> {
+    fn install_patch(&mut self, slot: usize, doc: &Document, sample: Option<&Path>) -> Result<i32> {
         self.suspend_macros();
         self.end_comparison();
         let p = doc.ipc()?;
-        let c = Engine::string(sample)?;
+        let c = sample.map(Engine::string).transpose()?;
         unsafe {
             (self.engine.api.gr_set_preset)(slot as i32);
         }
-        let loaded = unsafe { (self.engine.api.gr_load_sample)(c.as_ptr(), slot as i32, 0) };
-        if loaded < 0 {
-            return Err(format!("Engine could not load {}", sample.display()));
-        }
+        let loaded = match (sample, c) {
+            (Some(sample), Some(c)) => {
+                let loaded =
+                    unsafe { (self.engine.api.gr_load_sample)(c.as_ptr(), slot as i32, 0) };
+                if loaded < 0 {
+                    return Err(format!("Engine could not load {}", sample.display()));
+                }
+                loaded
+            }
+            _ => {
+                let via_file = self
+                    .empty_sample()
+                    .and_then(|empty| Engine::string(&empty))
+                    .ok()
+                    .map(|c| unsafe {
+                        (self.engine.api.gr_load_sample)(c.as_ptr(), slot as i32, 0)
+                    })
+                    .filter(|&n| n >= 0);
+                match via_file {
+                    Some(frames) => frames,
+                    None => unsafe {
+                        (self.engine.api.gr_init_current_sample)(1., 1);
+                        (self.engine.api.gr_get_samplelength)(slot as i32)
+                    },
+                }
+            }
+        };
         // gr_load_sample leaves a reversible edit. Without the stock GUI's
         // sample backup, the next preset selection restores the previous PCM
         // and length (one frame for a slot that has never been loaded).
@@ -1272,12 +1370,16 @@ impl Device {
         if self.display.trace {
             eprintln!(
                 "[gr1-load] slot={slot} frames={loaded} path={}",
-                sample.display()
+                sample.map_or_else(|| "<silent>".into(), |s| s.display().to_string())
             );
         }
         Ok(loaded)
     }
-    fn install_performance(&mut self, docs: Vec<Document>) -> Result<()> {
+    fn install_performance(
+        &mut self,
+        mut docs: Vec<Document>,
+        samples: Vec<Option<PathBuf>>,
+    ) -> Result<()> {
         let text = self.performance.document.text(crate::resonator::SHARED_KEY);
         let value = if text.is_empty() {
             serde_json::Value::Null
@@ -1286,7 +1388,6 @@ impl Device {
         };
         let legacy = crate::macros::Bank::decode(docs[self.slot()].text(crate::macros::KEY));
         let shared = crate::resonator::Shared::recall(&value, &legacy)?;
-        let root = self.performance_source.clone();
         let mut loaded_frames = [0; 32];
         unsafe {
             (self.engine.api.gr_visual_updates_off)();
@@ -1294,9 +1395,27 @@ impl Device {
             (self.engine.api.gr_mute_sound)();
         }
         let result: Result<()> = (|| {
-            for (i, doc) in docs.iter().enumerate() {
-                let path = storage::patch_file(&root.join(format!("{i:03}")))?;
-                loaded_frames[i] = self.install_patch(i, doc, &resolve_sample(&path, doc)?)?;
+            for (i, sample) in samples.iter().enumerate() {
+                // As stock: a sample the engine cannot load leaves the preset
+                // playing on; here it gets the engine's empty sample (or an
+                // in-memory silent frame if /tmp cannot be written).
+                let installed = match sample {
+                    Some(path) => self.install_patch(i, &docs[i], Some(path)).map_err(|e| {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        e.replace(&path.display().to_string(), &name)
+                    }),
+                    None => Err(String::new()),
+                };
+                loaded_frames[i] = match installed {
+                    Ok(frames) => frames,
+                    Err(e) => {
+                        if !e.is_empty() {
+                            self.notices.push(format!("Preset {}: {e}; silent", i + 1));
+                        }
+                        docs[i].put("sample", "empty.wav");
+                        self.install_patch(i, &docs[i], None)?
+                    }
+                };
             }
             Ok(())
         })();
@@ -1311,17 +1430,24 @@ impl Device {
             .put(crate::resonator::SHARED_KEY, self.shared.encode());
         self.restore_multi();
         // Check after every preset has been visited and the active multi has
-        // been recalled: checking immediately after load misses sample rollback.
+        // been recalled: if the engine truncated or dropped a sample, warn and
+        // surface a notice instead of aborting startup.
+        let mut retained_all = true;
         for (slot, expected) in loaded_frames.iter().enumerate() {
             let actual = unsafe { (self.engine.api.gr_get_samplelength)(slot as i32) };
             if actual != *expected {
-                return Err(format!(
-                    "Preset {} sample changed during recall: {expected} to {actual} frames",
+                retained_all = false;
+                eprintln!(
+                    "[gr1-load] preset {} sample length changed during recall: {expected} -> {actual} frames",
+                    slot + 1
+                );
+                self.notices.push(format!(
+                    "Preset {}: sample length {actual} frames (expected {expected})",
                     slot + 1
                 ));
             }
         }
-        if self.display.trace {
+        if retained_all && self.display.trace {
             eprintln!("[gr1-load] performance retained all 32 sample lengths after recall");
         }
         unsafe {
@@ -1353,7 +1479,9 @@ impl Device {
         self.system.save(&self.layout.system_settings(), "system")
     }
     pub fn load_performance_path(&mut self, path: &Path) -> Result<()> {
-        let (perf, docs) = read_performance(path)?;
+        let loaded = read_performance(path);
+        self.notices = loaded.notices;
+        let (perf, docs) = (loaded.performance, loaded.docs);
         let path = if path.is_file() {
             path.parent().ok_or("Performance has no folder")?
         } else {
@@ -1364,7 +1492,19 @@ impl Device {
         self.system.merge(self.performance.document.clone());
         self.view.system = self.view.system.wrapping_add(1);
         self.send_settings()?;
-        self.install_performance(docs)
+        self.install_performance(docs, loaded.samples)
+    }
+    /// The engine's own empty sample, written once outside the instrument's
+    /// data, for presets whose sample is missing or unreadable.
+    fn empty_sample(&self) -> Result<PathBuf> {
+        let path = std::env::temp_dir().join("gr1-ui-empty.wav");
+        if !path.is_file() {
+            let c = Engine::string(&path)?;
+            if unsafe { (self.engine.api.gr_save_empty_sample)(c.as_ptr()) } != 0 {
+                return Err("Could not prepare an empty sample".into());
+            }
+        }
+        Ok(path)
     }
     pub fn imported(&self) -> bool {
         self.performance_source != self.performance_paths[self.performance_slot]
@@ -1515,7 +1655,7 @@ impl Device {
     pub fn sample_path(&self, slot: usize) -> Option<PathBuf> {
         let doc = self.documents.get(slot)?;
         let patch =
-            storage::patch_file(&self.performance_source.join(format!("{slot:03}"))).ok()?;
+            storage::first_patch_file(&self.performance_source.join(format!("{slot:03}"))).ok()?;
         resolve_sample(&patch, doc).ok()
     }
     pub fn rename_patch(&mut self, name: &str) -> Result<()> {
@@ -1910,28 +2050,196 @@ impl Device {
         )
     }
 }
-pub fn read_performance(path: &Path) -> Result<(Performance, Vec<Document>)> {
-    let file = if path.is_file() {
-        path.into()
+/// Read system settings as stock's load_system_settings does: an unreadable
+/// file keeps the defaults, and an unreadable value its default.
+pub fn read_system(path: &Path) -> (Document, Vec<String>) {
+    let defaults = Document::defaults("system");
+    let mut system = defaults.clone();
+    let mut notices = vec![];
+    if path.exists() {
+        match Document::read(path, "system") {
+            Ok(file) => system.merge(file),
+            Err(_) if storage::is_blank(path) => {
+                notices.push("system_settings.ini is empty; defaults".into())
+            }
+            Err(e) => notices.push(format!("System settings: {e}; defaults")),
+        }
+    }
+    notices.extend(system.repair_numbers(&defaults, "System"));
+    (system, notices)
+}
+/// A performance as stock-like loading reads it from disk.
+pub struct LoadedPerformance {
+    pub performance: Performance,
+    pub docs: Vec<Document>,
+    /// The sample each preset loads; `None` loads the engine's empty sample.
+    pub samples: Vec<Option<PathBuf>>,
+    /// What was replaced, one line each; nothing on disk is changed.
+    pub notices: Vec<String>,
+}
+/// Read a performance as stock 3.4.4's load_performance does: an unreadable
+/// performance.grm loads the default performance, an unreadable or missing
+/// patch the default patch, the first of several patch files is used, and a
+/// missing sample is replaced by the folder's first WAV, else silence.
+pub fn read_performance(path: &Path) -> LoadedPerformance {
+    let (file, folder) = if path.is_file() {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        (path.to_path_buf(), folder.to_path_buf())
     } else {
-        path.join("performance.grm")
+        (path.join("performance.grm"), path.to_path_buf())
     };
-    let perf = Performance::read(&file)?;
-    let path = file.parent().ok_or("Performance has no folder")?;
-    let mut docs = vec![];
-    for i in 0..32 {
-        let p = storage::patch_file(&path.join(format!("{i:03}")))?;
-        let doc = Document::patch(&p)?;
-        resolve_sample(&p, &doc)?;
-        docs.push(doc);
-    }
-    let text = perf.document.text(crate::resonator::SHARED_KEY);
+    let (mut performance, mut notices) = Performance::load(&file);
+    let text = performance.document.text(crate::resonator::SHARED_KEY);
     if !text.is_empty() {
-        let value =
-            serde_json::from_str(text).map_err(|e| format!("Invalid shared Resonator: {e}"))?;
-        crate::resonator::Shared::recall(&value, &crate::macros::Bank::default())?;
+        let shared = serde_json::from_str(text)
+            .map_err(|e| e.to_string())
+            .and_then(|v| crate::resonator::Shared::recall(&v, &crate::macros::Bank::default()));
+        if shared.is_err() {
+            notices.push("Modules and routing unreadable; defaults".into());
+            performance.document.0.remove(crate::resonator::SHARED_KEY);
+        }
     }
-    Ok((perf, docs))
+    let mut docs = vec![];
+    let mut samples = vec![];
+    for i in 0..32 {
+        let dir = folder.join(format!("{i:03}"));
+        let (doc, sample, notice) = read_preset(&dir);
+        if let Some(notice) = notice {
+            notices.push(format!("Preset {}: {notice}", i + 1));
+        }
+        docs.push(doc);
+        samples.push(sample);
+    }
+    LoadedPerformance {
+        performance,
+        docs,
+        samples,
+        notices,
+    }
+}
+const SAMPLE_EXTENSIONS: [&str; 6] = ["wav", "avr", "ogg", "flac", "aiff", "aif"];
+
+/// One explicit `.grp` file as `Load > Patch` reads it: parse `[gr-1 patch]`,
+/// repair out-of-range fields in place, and resolve or fall back the sample.
+pub(crate) fn read_patch_file(path: &Path) -> Result<(Document, Option<PathBuf>, Option<String>)> {
+    let (mut doc, has_sample, mut notes) = Document::load_patch(path)?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let sample = resolve_preset_sample(Some(dir), Some(path), &mut doc, has_sample, &mut notes);
+    let notice = (!notes.is_empty()).then(|| notes.join("; "));
+    Ok((doc, sample, notice))
+}
+
+/// One preset folder as stock's load_patch and find_sample_in_dir read it.
+fn read_preset(dir: &Path) -> (Document, Option<PathBuf>, Option<String>) {
+    let file_name = |p: &Path| {
+        p.file_name()
+            .map_or(String::new(), |n| n.to_string_lossy().into())
+    };
+    let mut notes = vec![];
+    let patch = match storage::patch_files(dir) {
+        Ok(files) if files.is_empty() => {
+            notes.push("no patch file; default patch".to_string());
+            None
+        }
+        Ok(files) => {
+            if files.len() > 1 {
+                notes.push(format!(
+                    "{} patch files; {} used",
+                    files.len(),
+                    file_name(&files[0])
+                ));
+            }
+            Some(files[0].clone())
+        }
+        Err(_) => {
+            notes.push("no preset folder; default patch".to_string());
+            None
+        }
+    };
+    let read = patch
+        .as_ref()
+        .map(|p| Document::load_patch(p).map_err(|e| e.replace(&format!("{}: ", p.display()), "")));
+    let (mut doc, has_sample) = match read {
+        Some(Ok((doc, has_sample, patch_notes))) => {
+            notes.extend(patch_notes);
+            (doc, has_sample)
+        }
+        Some(Err(e)) => {
+            notes.push(match patch.as_deref() {
+                Some(p) if storage::is_blank(p) => {
+                    format!("{} is empty; default patch", file_name(p))
+                }
+                _ => format!("{e}; default patch"),
+            });
+            (Document::defaults("patch"), false)
+        }
+        None => (Document::defaults("patch"), false),
+    };
+    let sample = resolve_preset_sample(
+        Some(dir),
+        patch.as_deref(),
+        &mut doc,
+        has_sample,
+        &mut notes,
+    );
+    let notice = (!notes.is_empty()).then(|| notes.join("; "));
+    (doc, sample, notice)
+}
+
+fn resolve_preset_sample(
+    dir: Option<&Path>,
+    patch: Option<&Path>,
+    doc: &mut Document,
+    has_sample: bool,
+    notes: &mut Vec<String>,
+) -> Option<PathBuf> {
+    let file_name = |p: &Path| {
+        p.file_name()
+            .map_or(String::new(), |n| n.to_string_lossy().into())
+    };
+    let stored = match (patch, has_sample) {
+        (Some(p), true) => Some(resolve_sample(p, doc)),
+        _ => None,
+    };
+    match stored {
+        Some(Ok(path)) => Some(path),
+        stored => {
+            let missing = stored.map(|_| doc.text("sample").trim().to_string());
+            let found = dir.and_then(first_sample);
+            let used = match &found {
+                Some(path) => format!("{} used", file_name(path)),
+                None => "silent".to_string(),
+            };
+            notes.push(match missing.filter(|s| !s.is_empty()) {
+                Some(name) => format!("{name} is missing; {used}"),
+                None => format!("sample {used}"),
+            });
+            doc.put(
+                "sample",
+                found.as_deref().map_or("empty.wav".into(), file_name),
+            );
+            found
+        }
+    }
+}
+
+/// The first visible supported sample file in a folder, by name.
+fn first_sample(dir: &Path) -> Option<PathBuf> {
+    let mut found: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension().is_some_and(|e| {
+                    SAMPLE_EXTENSIONS
+                        .iter()
+                        .any(|ext| e.eq_ignore_ascii_case(ext))
+                })
+                && !p.file_name().unwrap().to_string_lossy().starts_with('.')
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
 }
 fn resolve_sample(patch: &Path, doc: &Document) -> Result<PathBuf> {
     let sample = Path::new(doc.text("sample"));
@@ -2032,10 +2340,10 @@ fn preserve_extras(source: &Path, target: &Path, patch: bool) -> Result<()> {
         return Ok(());
     }
     let old_sample = if patch {
-        storage::patch_file(source)
-            .and_then(|p| Document::patch(&p))
+        storage::first_patch_file(source)
+            .and_then(|p| Document::load_patch(&p))
             .ok()
-            .map(|d| d.text("sample").to_string())
+            .map(|(d, _, _)| d.text("sample").to_string())
     } else {
         None
     };

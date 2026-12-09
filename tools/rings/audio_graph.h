@@ -65,7 +65,17 @@ class GraphResourceRef {
 struct GraphPlan {
   GraphPlan() {++graph_plans;}
   ~GraphPlan() {--graph_plans;}
-  struct Node { GraphNodeConfig config; GraphResourceRef resource; size_t in, out; bool wanted; bool dirty=true; float effective[7]={}; };
+  struct Node {
+    GraphNodeConfig config;
+    GraphResourceRef resource;
+    size_t in, out;
+    bool wanted;
+    bool dirty=true;
+    bool cleared=false;
+    bool cv_modulated=false;
+    bool env_modulated=false;
+    float effective[7]={};
+  };
   struct Cell : gr1_dsp::GainRamp {
     GraphRouteConfig key;
     size_t source, destination, prior=SIZE_MAX;
@@ -73,6 +83,7 @@ struct GraphPlan {
   Params params;
   bool enabled;
   bool replaces_processors=false;
+  bool uses_shared_post=false;
   std::vector<Node> nodes;
   std::vector<Cell> cells;
   std::vector<float> sources, destinations;
@@ -110,14 +121,22 @@ struct GraphPlan {
       GraphResourceRef resource;
       if(prior) for(const auto& n:prior->nodes) if(n.config.id==c.id && n.config.kind==c.kind) resource=n.resource;
       if(!resource) {resource=GraphResourceRef(new(std::nothrow) GraphResource);if(!resource || !resource->Init(c.id,c.kind)) return false;if(resource->numberz && !resource->numberz->Configure(c.post)) return false;}
-      nodes.push_back({c,resource,0,0,true});
+      bool cv_mod=false, env_mod=false;
+      const unsigned mod_targets=c.kind==1?7u:(c.kind==5?4u:0u);
+      for(unsigned t=0;t<mod_targets;++t) {
+        env_mod|=c.envelope_depths[t]!=0.f;
+        for(unsigned source=0;source<8;++source) cv_mod|=c.depths[t][source]!=0.f;
+      }
+      nodes.push_back({c,resource,0,0,true,true,false,cv_mod,env_mod});
     }
     if(prior) for(const auto& n:prior->nodes) if(!ids.count(n.config.id) && n.wanted) {
       // Copy immutable descriptors only; dirty/effective belong to callback.
-      nodes.push_back({n.config,n.resource,0,0,false});
+      nodes.push_back({n.config,n.resource,0,0,false,true,false,n.cv_modulated,n.env_modulated});
     }
     // Stable ID order fixes floating point accumulation and execution order.
     std::sort(nodes.begin(),nodes.end(),[](const Node& a,const Node& b){return a.config.id<b.config.id;});
+    uses_shared_post=false;
+    for(const auto& n:nodes) if(n.config.kind!=1 && !n.resource->numberz) uses_shared_post=true;
     size_t ins=2,outs=2;
     for(auto& n:nodes) {n.in=ins;ins+=2;n.out=outs;outs+=n.config.kind==1?4:2;}
     sources.resize(outs);destinations.resize(ins);reachable.resize(nodes.size());final_reachable.resize(nodes.size());source_prior.resize(outs,SIZE_MAX);
@@ -202,23 +221,30 @@ struct GraphPlan {
   void Process(float left,float right,float* output,gr1_rings::Path& primary,gr1::PostFx& post,
                uint32_t gates,const uint32_t* excite,const float* cv,uint32_t rising,uint32_t source_frame,uint32_t post_frame,uint32_t source_mask,float envelope,bool envelope_on) {
     sources[0]=left;sources[1]=right;
-    gr1_dsp::MixPrepared(cells,sources.data(),destinations.data(),destinations.size());
-    post.Begin();
+    gr1_dsp::MixPrepared(cells,sources.data(),destinations.data(),destinations.size(),settling==0);
+    if(uses_shared_post) post.Begin();
+    const auto& live_mask=settling?reachable:final_reachable;
     for(size_t ni=0;ni<nodes.size();++ni) {auto& n=nodes[ni];
-      const bool live=(settling?reachable:final_reachable)[ni]!=0;
-      if(!live) {
-        if(n.resource->path) n.resource->path->SetTriggerMask(0);
-        std::fill(sources.begin()+n.out,sources.begin()+n.out+(n.config.kind==1?4:2),0.f);continue;
+      if(!live_mask[ni]) {
+        if(!n.cleared) {
+          if(n.resource->path) n.resource->path->SetTriggerMask(0);
+          std::fill(sources.begin()+n.out,sources.begin()+n.out+(n.config.kind==1?4:2),0.f);
+          n.cleared=true;
+        }
+        continue;
       }
+      n.cleared=false;
       float pair[2]={destinations[n.in],destinations[n.in+1]};
       if(n.config.kind==1) {
         auto& path=n.config.id==1?primary:*n.resource->path;
         if(n.config.id!=1) {
           const auto* s=n.config.sound;
-          if(n.dirty || ((source_mask || envelope_on) && source_frame%8==0)) {
+          const bool mod_active=(source_mask && n.cv_modulated) || (envelope_on && n.env_modulated);
+          if(n.dirty || (mod_active && source_frame%8==0)) {
             const float base[]={s[5],s[6],s[7],s[8],s[9],s[4],s[10]};
             for(unsigned t=0;t<7;++t) {
-              float value=base[t];for(unsigned source=0;source<8;++source) value+=cv[source]*n.config.depths[t][source];
+              float value=base[t];
+              if(n.cv_modulated) for(unsigned source=0;source<8;++source) value+=cv[source]*n.config.depths[t][source];
               if(envelope_on && n.config.envelope_depths[t]!=0) value+=envelope*n.config.envelope_depths[t];
               n.effective[t]=gr1_motion::clamp(value,t==0?24.f:0.f,t==0?96.f:100.f);
             }
@@ -228,12 +254,12 @@ struct GraphPlan {
             path.SetMix(s[0]!=0?e[5]*.01f:0,s[1]!=0);path.SetWidth(e[6]*.01f);
           }
           path.SetTriggerMask(s[0]!=0 && (source_mask&2)?n.config.trigger_mask:0);
-          path.Trigger(rising);
+          if(rising) path.Trigger(rising);
         }
         gr1_rings::Stereo in={pair[0],pair[1]},out=in;
         const bool enabled=n.config.id==1?params.enabled!=0:n.config.sound[0]!=0;
         auto& fade=n.resource->enabled_fade;
-        fade+=std::max(-1.f/221.f,std::min(1.f/221.f,float(enabled)-fade));
+        if(fade!=float(enabled)) fade+=std::max(-1.f/221.f,std::min(1.f/221.f,float(enabled)-fade));
         if(enabled || fade!=0) {
           // The original String uses stmlib's global PRNG. Scope it to this
           // node while its one consumer renders, preserving the legacy stream.
@@ -246,11 +272,12 @@ struct GraphPlan {
       } else {
         const unsigned stage=n.config.kind==2?0:n.config.kind==3?4:n.config.kind==4?1:n.config.kind==5?5:n.config.kind==6?2:3;
         if(n.resource->numberz) {
-          if(n.dirty || post_frame%64==0) {
+          const bool mod_active=(source_mask && n.cv_modulated) || (envelope_on && n.env_modulated);
+          if(n.dirty || (mod_active && post_frame%64==0)) {
             auto resolved=n.config.post;
             for(unsigned t=0;t<4;++t) {
               float value=gr1::PostControl(n.config.post,29+t);
-              for(unsigned source=0;source<8;++source) value+=cv[source]*n.config.depths[t][source];
+              if(n.cv_modulated) for(unsigned source=0;source<8;++source) value+=cv[source]*n.config.depths[t][source];
               if(envelope_on && n.config.envelope_depths[t]!=0) value+=envelope*n.config.envelope_depths[t];
               n.effective[t]=gr1_motion::clamp(value,0.f,100.f);
               if(n.effective[t]!=gr1::PostControl(n.config.post,29+t)) gr1::SetPostControl(resolved,29+t,n.effective[t]);

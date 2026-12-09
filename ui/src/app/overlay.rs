@@ -1334,8 +1334,16 @@ impl App {
                 let name = self.patch().name.clone();
                 self.finish_to_main();
                 self.notify(&format!("Loaded {name} into {:02}", slot + 1));
+                self.show_load_notices();
             }
-            Err(e) => self.error(&format!("Load failed: {e}")),
+            Err(e) => {
+                if let Some(d) = &mut self.device {
+                    for notice in std::mem::take(&mut d.notices) {
+                        eprintln!("GR-1 load: {notice}");
+                    }
+                }
+                self.error(&format!("Load failed: {e}"));
+            }
         }
     }
     fn ask_load_perf(&mut self, verb: Verb, what: &str, name: Option<&str>) {

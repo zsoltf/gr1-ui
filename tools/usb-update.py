@@ -16,23 +16,52 @@ RECOVERY_TEXT = b'Keep this file, named gr1-use-original.txt, in the root of a U
 
 # Stock's /root/rungr.new still performs the hardware setup and calls run.sh.
 # Select exactly one host, before either host opens audio or the panel UART.
+# Phoenix runs as a child so that an error or a crash falls back to stock.
 LAUNCHER = b'''#!/bin/sh
 trap '' USR1 USR2
 cd /home/sysop/GR-1/grui || exit 1
 stock() { exec /bin/sh ./run-stock.sh; }
-case "$(uname -m)" in armv7l) ;; *) stock ;; esac
-# Pi 3 Model B and Model B Plus share the Cortex-A53 the build targets; any
-# other board keeps the original interface.
-grep -q 'Raspberry Pi 3 Model B' /proc/device-tree/model || stock
-# usbmount mounts a stick about five seconds after this service starts. Wait
-# while an attached USB disk or partition is not mounted yet, up to 30 seconds.
+detail=/dev/shm/gr1-phoenix-detail.txt
+rm -f "$detail"
+fail() {
+    log=/dev/shm/gr1-phoenix-log.txt
+    {
+        echo "$1"
+        echo 'Please attach this file to an issue at https://github.com/zsoltf/gr1-ui/issues.'
+        echo
+        cat gr1-ui/SOURCE_REVISION 2>/dev/null || true
+        if [ -r /proc/device-tree/model ]; then
+            tr -d '[:cntrl:]' < /proc/device-tree/model
+            echo
+        fi
+        cat /etc/rpi-issue /etc/debian_version 2>/dev/null || true
+        uname -a
+        grep -E '^(Hardware|Revision|Model|model name)' /proc/cpuinfo 2>/dev/null || true
+        ls /media/internal /media/internal/user/perf 2>/dev/null || true
+        grep -E 'mmcblk| /media' /proc/mounts 2>/dev/null || true
+        if [ -s "$detail" ]; then
+            echo
+            cat "$detail"
+        fi
+        echo
+        journalctl -b -u rungr.service --no-pager -o cat 2>/dev/null | tail -n 200 || true
+        echo
+        dmesg 2>/dev/null | tail -n 30 || true
+    } > "$log" 2>&1
+    for drive in /media/usb/.usb0 /media/usb/.usb1 /media/usb/.usb2 /media/usb/.usb3; do
+        ! grep -q " $drive " /proc/mounts || cp "$log" "$drive/gr1-phoenix-log.txt" 2>/dev/null || true
+    done
+    cp "$log" /media/internal/gr1-phoenix-log.txt 2>/dev/null || true
+    sync
+    stock
+}
+# usbmount mounts a stick about five seconds after this service starts, and
+# skips EFI partitions on GPT sticks. Wait until each attached USB disk has at
+# least one mounted volume, up to 10 seconds, so a stick receives any log too.
 pending() {
     for disk in /sys/block/sd*; do
         [ -e "$disk" ] || continue
-        parts=$(ls -d "$disk"/sd* 2>/dev/null) || parts=$disk
-        for part in $parts; do
-            grep -q "^/dev/${part##*/} " /proc/mounts || return 0
-        done
+        grep -q "^/dev/${disk##*/}[0-9]* " /proc/mounts || return 0
     done
     return 1
 }
@@ -41,16 +70,59 @@ while :; do
     waiting=0
     pending && waiting=1
     for drive in /media/usb/.usb0 /media/usb/.usb1 /media/usb/.usb2 /media/usb/.usb3; do
-        [ ! -f "$drive/gr1-use-original.txt" ] || stock
+        if [ -f "$drive/gr1-use-original.txt" ]; then
+            if [ -f /media/internal/gr1-phoenix-log.txt ] && [ ! -f "$drive/gr1-phoenix-log.txt" ] && grep -q " $drive " /proc/mounts; then
+                cp /media/internal/gr1-phoenix-log.txt "$drive/gr1-phoenix-log.txt" 2>/dev/null || true
+                sync
+            fi
+            stock
+        fi
     done
     attempt=$((attempt + 1))
-    [ "$waiting" = 1 ] && [ "$attempt" -le 30 ] || break
+    [ "$waiting" = 1 ] && [ "$attempt" -le 10 ] || break
     sleep 1
 done
+arch=$(uname -m)
+case "$arch" in
+    armv7l|armv8l|aarch64) ;;
+    *) fail "GR-1 Phoenix requires an ARMv7/ARMv8 kernel (found $arch); the original interface was started." ;;
+esac
+# Support the same GR-1 boards official firmware 3.4.4's get_hardware_revision
+# accepts (Pi 3B, Pi 3B+, Pi 4B, CM3, CM3+ and Zero 2, all ARMv8); any other
+# board logs its model/revision and starts the original interface.
+model=$(tr -d '[:cntrl:]' < /proc/device-tree/model 2>/dev/null || true)
+rev=$(sed -n 's/^Revision[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | tr '[:upper:]' '[:lower:]' | head -n 1)
+board_ok=0
+case "$model" in
+    *'Raspberry Pi 3 Model B'*|*'Raspberry Pi 4 Model B'*|*'Raspberry Pi Compute Module 3'*|*'Raspberry Pi Zero 2'*)
+        board_ok=1 ;;
+esac
+case "$rev" in
+    *a02082|*a22082|*a32082|*a52082|*a22083|*a020d3|*a020d4|*a020a0|*a220a0|*a02100|*902120|*[abcd]0311[1245])
+        board_ok=1 ;;
+esac
+[ "$board_ok" = 1 ] || fail "GR-1 Phoenix does not support this board (${model:-unknown}, revision ${rev:-unknown}); the original interface was started."
 # An update file on a stick never decides the boot: Phoenix offers it and
 # installs it itself (System > Firmware).
-(cd gr1-ui && sha256sum -c SHA256SUMS >/dev/null 2>&1) || stock
-exec ./gr1-ui/run-device.sh --data-root /media/internal
+if ! (cd gr1-ui && sha256sum -c SHA256SUMS >"$detail" 2>&1); then
+    fail 'GR-1 Phoenix runtime file check failed; the original interface was started.'
+fi
+rm -f "$detail"
+GR1_PHOENIX_ERROR_FILE="$detail" ./gr1-ui/run-device.sh --data-root /media/internal
+status=$?
+# A quit, or a stop from outside such as shutdown, ends here. An error or a
+# crash leaves Phoenix's log on the sticks and internal storage, then starts
+# the original interface instead of a blank screen.
+case $status in 0|129|130|137|143) exit 0 ;; esac
+reason="status $status"
+case $status in
+    127) reason="status 127 (missing executable or shared library)"; ldd gr1-ui/gr1-ui >>"$detail" 2>&1 || true ;;
+    132) reason="status 132 (SIGILL: unsupported CPU instruction)" ;;
+    134) reason="status 134 (SIGABRT)" ;;
+    139) reason="status 139 (SIGSEGV)" ;;
+esac
+sleep 1
+fail "GR-1 Phoenix stopped ($reason); the original interface was started."
 '''
 
 RUNTIME = (

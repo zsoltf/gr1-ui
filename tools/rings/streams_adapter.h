@@ -72,7 +72,7 @@ class Streams {
       const bool tick = phase_ >= 44100;
       if (tick) { phase_ -= 44100; ++clock_ticks_; }
       // A controller tick lies within the last input-sample interval.
-      const float fraction = 1.0f - static_cast<float>(phase_) / kControllerRate;
+      const float fraction = tick ? (1.0f - static_cast<float>(phase_) / kControllerRate) : 0.0f;
       for (unsigned side = 0; side < 2; ++side) {
         auto& c = channels_[side];
         const float in = audio[n * 2 + side];
@@ -97,8 +97,10 @@ class Streams {
             case Vactrol: c.vactrol.Process(pcm, excite, &gain, &frequency); break;
             case Follower: c.follower.Process(pcm, excite, &gain, &frequency); break;
           }
-          c.meter.gain_code = gain;
-          UpdateGain(c);
+          if (gain != c.meter.gain_code) {
+            c.meter.gain_code = gain;
+            UpdateGain(c);
+          }
           // Original PWM driver: 1/16 smoothing at the controller rate, 10 bits.
           c.pwm += (65535 - static_cast<int32_t>(frequency) - c.pwm) >> 4;
           const unsigned at = static_cast<unsigned>(c.pwm) >> 6;

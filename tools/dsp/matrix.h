@@ -13,8 +13,12 @@ struct GainRamp {
 };
 // Prepared sparse storage is sized by the product's actual ports. Cells are
 // sorted by destination then source before publication. No callback resizing.
-template<class Cells> void MixPrepared(Cells& cells,const float* sources,float* destinations,size_t outputs) {
+template<class Cells> void MixPrepared(Cells& cells,const float* sources,float* destinations,size_t outputs,bool settled=false) {
   std::fill(destinations,destinations+outputs,0.f);
+  if (settled) {
+    for(const auto& c:cells) {const float gain=c.current;if(gain) destinations[c.destination]+=sources[c.source]*gain;}
+    return;
+  }
   for(auto& c:cells) {const float gain=c.Next();if(gain) destinations[c.destination]+=sources[c.source]*gain;}
 }
 

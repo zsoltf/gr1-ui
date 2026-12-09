@@ -184,10 +184,15 @@ impl Graph {
             routes: serde_json::from_value(value["routes"].clone())
                 .map_err(|_| "Invalid audio routes")?,
         };
-        for n in value["numberz"]
+        let instances = value["numberz"]
             .as_array()
-            .ok_or("Invalid matrix instances")?
-        {
+            .ok_or("Invalid matrix instances")?;
+        // Far more than the GR-1 can run; it also bounds the recursive layout
+        // of the Modules canvas.
+        if instances.len() > MAX_NUMBERZ {
+            return Err("Too many effect instances".into());
+        }
+        for n in instances {
             let id = n["id"]
                 .as_u64()
                 .filter(|v| *v >= 9 && *v < next_id as u64)
@@ -214,6 +219,9 @@ impl Graph {
         Ok(Some(g))
     }
 }
+
+/// The most NumberZ instances a saved matrix may hold.
+pub const MAX_NUMBERZ: usize = 64;
 
 /// Derived connection shape. This is never persisted alongside the flat routes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,6 +517,20 @@ mod tests {
             g.replace_pair(w[0], w[1], &stereo(1.));
         }
         g
+    }
+    #[test]
+    fn a_saved_matrix_with_more_than_64_instances_is_refused() {
+        // Panic audit: the Modules canvas lays instances out recursively.
+        let mut g = Graph::default();
+        for _ in 0..MAX_NUMBERZ {
+            g.add().unwrap();
+        }
+        assert_eq!(Graph::parse(&g.encode()).unwrap().unwrap(), g);
+        g.add().unwrap();
+        assert_eq!(
+            Graph::parse(&g.encode()),
+            Err("Too many effect instances".into())
+        );
     }
     #[test]
     fn insert_after_before_and_parallel_move_cables_with_their_levels() {

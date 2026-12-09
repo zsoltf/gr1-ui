@@ -21,13 +21,14 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// `<root>/user/perf` wins; otherwise `<root>/performance01` means the
-    /// legacy layout; otherwise the current layout (its reads then fail on
-    /// the missing `user/perf` slot, naming that path).
+    /// `<root>/user/perf` wins; otherwise `<root>/performance01` (or stock's
+    /// short `performance1`) means the legacy layout; otherwise the current
+    /// layout (its reads then fail on the missing `user/perf` slot, naming
+    /// that path).
     pub fn detect(root: &Path) -> Self {
         let kind = if root.join("user/perf").is_dir() {
             Kind::User
-        } else if root.join("performance01").is_dir() {
+        } else if root.join("performance01").is_dir() || root.join("performance1").is_dir() {
             Kind::Legacy
         } else {
             Kind::User
@@ -40,12 +41,20 @@ impl Layout {
     pub fn root(&self) -> &Path {
         &self.root
     }
-    /// The folder of user slot `index` (0..50), `performance{index+1:02}`.
+    /// The folder of user slot `index` (0..50): `performance{index+1:02}`,
+    /// or the short `performance{index+1}` when only that exists. Stock 3.4.4
+    /// reads both in that order and names a slot it creates the short way.
     pub fn slot(&self, index: usize) -> PathBuf {
-        let name = format!("performance{:02}", index + 1);
-        match self.kind {
-            Kind::User => self.root.join("user/perf").join(name),
-            Kind::Legacy => self.root.join(name),
+        let folder = match self.kind {
+            Kind::User => self.root.join("user/perf"),
+            Kind::Legacy => self.root.clone(),
+        };
+        let padded = folder.join(format!("performance{:02}", index + 1));
+        let short = folder.join(format!("performance{}", index + 1));
+        if !padded.exists() && short.exists() {
+            short
+        } else {
+            padded
         }
     }
     pub fn slots(&self) -> Vec<PathBuf> {

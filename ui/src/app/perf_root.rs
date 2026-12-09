@@ -1187,6 +1187,17 @@ impl App {
             self.perf_ask_install(file.clone());
             return;
         }
+        // A sheet holds six actions: offer the six newest files.
+        let mut files = files;
+        let found = files.len();
+        let mut title = "Install update".to_string();
+        if found > 6 {
+            files.sort_by_key(|f| {
+                std::cmp::Reverse(std::fs::metadata(f).and_then(|m| m.modified()).ok())
+            });
+            files.truncate(6);
+            title = format!("Install update: newest 6 of {found}");
+        }
         let items = files
             .into_iter()
             .map(|file| Item {
@@ -1196,7 +1207,7 @@ impl App {
                 act: Do::InstallUpdate(file),
             })
             .collect();
-        self.perf_sheet("Install update".into(), items);
+        self.perf_sheet(title, items);
     }
     pub(super) fn perf_ask_install(&mut self, file: std::path::PathBuf) {
         let installed = match self.device.as_ref().and_then(|d| d.installed_revision()) {
@@ -1365,5 +1376,67 @@ mod unsaved_module_tests {
             Some(Layer::Save(s)) => assert_eq!(s.kind, DataKind::Perf),
             _ => panic!("Save opened no sheet"),
         }
+    }
+}
+
+#[cfg(test)]
+mod update_list_tests {
+    use super::super::components::{draw_sheet, SheetLine};
+    use super::super::panel_tests::Panel;
+    use super::{Do, Layer, SYSTEM};
+
+    /// Panic audit: eight or more update files on a stick made the sheet
+    /// taller than the screen, and its clamp panicked at every start.
+    #[test]
+    fn many_update_files_offer_the_newest_six_and_draw() {
+        let dir = std::env::temp_dir().join(format!("gr1-updates-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<_> = (0..9)
+            .map(|i| {
+                let file = dir.join(format!("gr1_firmware_3.4.4_ui_00000{i}0.tgz"));
+                std::fs::write(&file, b"").unwrap();
+                let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(3600 * (i + 1));
+                std::fs::File::options()
+                    .write(true)
+                    .open(&file)
+                    .unwrap()
+                    .set_modified(when)
+                    .unwrap();
+                file
+            })
+            .collect();
+        let mut p = Panel::new();
+        p.app.perf.page = SYSTEM;
+        p.app.open_perf_root(false);
+        p.app.perf_offer_updates(files.clone());
+        p.app.render(&mut p.painter);
+        match p.app.perf.layers.last() {
+            Some(Layer::Sheet(s)) => {
+                assert_eq!(s.title, "Install update: newest 6 of 9");
+                let offered: Vec<_> = s
+                    .items
+                    .iter()
+                    .map(|i| match &i.act {
+                        Do::InstallUpdate(f) => f.clone(),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                assert_eq!(
+                    offered,
+                    files[3..].iter().rev().cloned().collect::<Vec<_>>()
+                );
+            }
+            _ => panic!("no update sheet"),
+        }
+        // Any sheet taller than the list area still draws.
+        let lines: Vec<_> = (0..9)
+            .map(|_| SheetLine {
+                label: "Update",
+                keycap: None,
+                destructive: false,
+            })
+            .collect();
+        draw_sheet(&mut p.painter, 452, "Install update", &lines, 0, 400);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
